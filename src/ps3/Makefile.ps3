@@ -1,0 +1,43 @@
+# Build the bones_audio PS3 backend for the PPU and print its exported ABI.
+#
+#   make -f src/ps3/Makefile.ps3          # compile audio.c
+#   make -f src/ps3/Makefile.ps3 symbols  # list the ba_* entry points
+#   PS3DEV=/path/to/ps3dev make -f src/ps3/Makefile.ps3
+#
+# This does not link a game; it validates that the backend compiles cleanly
+# with the PPU toolchain and exposes exactly the contract ABI.
+
+HERE := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
+
+PS3DEV             ?= $(HERE)/../../../../sources/ps3dev
+MINIAUDIO_PS3_ROOT ?= $(HERE)/../../../ps3libs/miniaudio-ps3
+MINIAUDIO_DIR      ?= $(HERE)/../../../../sources/miniaudio
+
+CC  := $(PS3DEV)/ppu/bin/powerpc64-ps3-elf-gcc
+NM  := $(PS3DEV)/ppu/bin/powerpc64-ps3-elf-nm
+OBJ := $(HERE)/../../build/ps3
+
+CFLAGS := -mcpu=cell -mhard-float -fmodulo-sched -ffunction-sections \
+          -fdata-sections -O2 -g -Wall -Wextra -Werror \
+          -I$(PS3DEV)/ppu/include -I$(HERE) -I$(HERE)/../../bindings \
+          -I$(MINIAUDIO_PS3_ROOT)/include -I$(MINIAUDIO_DIR) \
+          -DMA_USE_STDINT -DMA_NO_RUNTIME_LINKING \
+          -DMA_ENABLE_ONLY_SPECIFIC_BACKENDS -DMA_ENABLE_CUSTOM \
+          -DMA_ENABLE_NULL
+OBJS := $(OBJ)/audio.o
+
+all: $(OBJS)
+
+$(OBJ)/%.o: $(HERE)/%.c $(HERE)/audio.h $(HERE)/../../bindings/audio.h | $(OBJ)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ):
+	mkdir -p $(OBJ)
+
+symbols: $(OBJS)
+	$(NM) -g --defined-only $(OBJS) | awk '$$2 ~ /^[TDB]$$/ { print $$3 }' | sort
+
+clean:
+	rm -rf $(OBJ)
+
+.PHONY: all symbols clean

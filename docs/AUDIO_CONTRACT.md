@@ -11,17 +11,33 @@ everywhere.
   game's cue id, `gain` its per-cue volume and `files` the variants, as names
   under `root` (WAV for effects). A cue with several files plays them
   round-robin, one per `ba_play`.
+- Registering the same `index` again replaces its clips and gain.
 - Unknown or unregistered cues are ignored by `ba_play`.
 - There is exactly **one music stream**; `ba_music(name)` replaces the current
-  track (`""`/NULL stops it). Music files live under `root/music`.
+  track (`""`/NULL stops it). Music files live under `root/music` as
+  `<name>.mp3`.
 - `ba_update()` is called once per game tick and pumps the music ring and the
   voice pool. It must not block.
+
+## 1.1 Limits
+
+| Limit | Value |
+| --- | --- |
+| Cues (`index` range) | 0 .. 63 (`BA_MAX_CUES`) |
+| Variants per cue | 4 (`BA_MAX_VARIANTS`); extras are dropped with a log line |
+| Simultaneous voices | 24; the oldest voice is reused when full |
+| Pending play queue | 64 entries; overflow drops the play |
+
+Registration beyond a limit is rejected or capped and logged, never silently
+resized. The cue table is allocated once in `ba_init` at these limits.
 
 ## 2. Volumes
 
 - `master`, `sfx` and `music` are independent, each clamped to `[0, 1]`.
-- The effective gain is `clip * sfx * master` for effects and
-  `music * music * master` for the music stream.
+- Defaults are `master 1.0`, `sfx 0.90`, `music 0.55`.
+- The effective gain is `clipGain * sfx * master` for effects (where
+  `clipGain` is the cue's gain) and `clip * music * master` for the music
+  stream.
 - Getters return the last set value.
 
 ## 3. Resources (PS3)
