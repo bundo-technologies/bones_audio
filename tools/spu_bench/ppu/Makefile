@@ -30,6 +30,9 @@ CFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 # no file system access. BENCH_MP3 points at a music file from the user's own
 # extraction; the copy is gitignored and never committed.
 BENCH_MP3 ?= /home/folou/Container/projects/Stardew-Valley-PS3/build/audio/music/spring1.mp3
+# A short excerpt keeps the ELF's data segment small: RPCS3 failed to lock a
+# process image carrying the whole 4.7 MB track. Override with BENCH_FRAMES.
+BENCH_FRAMES ?= 600
 BINFILES := spu.bin music.mp3
 ifeq ($(strip $(CPPFILES)),)
 export LD := $(CC)
@@ -53,7 +56,8 @@ bin:
 	@if [ ! -f "$(BENCH_MP3)" ]; then \
 	   echo "BENCH_MP3 missing: $(BENCH_MP3)" >&2; \
 	   echo "set BENCH_MP3=/path/to/file.mp3" >&2; exit 1; fi
-	@cp "$(BENCH_MP3)" $(DATA)/music.mp3
+	@$(MAKE) --no-print-directory -C ../host trim
+	@../host/trim "$(BENCH_MP3)" $(DATA)/music.mp3 $(BENCH_FRAMES)
 
 clean:
 	@echo clean ...

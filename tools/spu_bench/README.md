@@ -41,18 +41,33 @@ export PSL1GHT=$PS3DEV
 export BENCH_MP3=/path/to/music/spring1.mp3   # from your own extraction
 
 cd tools/spu_bench/ppu
-make                 # builds ../spu first, embeds ELF + MP3, links the .self
+make                 # builds ../spu first, trims the MP3, links the app
+./package.sh         # optional: installable .pkg + staged app folder
 ```
 
-Products: `ppu/spu_bench.elf`, `ppu/spu_bench.self`.
-`BENCH_MP3` defaults to the game checkout's `build/audio/music/spring1.mp3`.
+Products: `ppu/spu_bench.elf`, `ppu/spu_bench.self`, `ppu/spu_bench.fake.self`,
+and from `package.sh` a staged `PARAM.SFO` + `USRDIR/EBOOT.BIN` plus a `.pkg`.
+
+`BENCH_MP3` defaults to the game checkout's `build/audio/music/spring1.mp3`,
+and `BENCH_FRAMES` (default 600) trims it to an excerpt: embedding the whole
+4.7 MB track produced a multi-megabyte data segment, and RPCS3 refused to
+lock a process image that large.
 
 `make clean` removes the SPU build, the staged `data/*`, and both binaries.
 The staged MP3 and the SPU ELF are gitignored and never committed.
 
 ## Run
 
-RPCS3: **Boot → Boot executable (self/elf)** → select `ppu/spu_bench.self`.
+RPCS3, in order of preference:
+
+1. **`.pkg`** — install `SPUBENCH0-01.00.pkg`, then launch it from the XMB.
+   This is the layout the game uses and the most reliable path.
+2. **`.fake.self`** — `Boot → Boot executable (self/elf)` →
+   `ppu/spu_bench.fake.self`. Never the plain `.self`: that one is a CEX
+   (`make_self`) binary and aborts without a PARAM.SFO.
+3. **`.elf`** — `Boot → Boot executable` → `ppu/spu_bench.elf`.
+
+
 The MP3 is embedded, so no file access is needed. The report is printed with
 `printf`, which arrives as `sys_tty_write` lines in `RPCS3.log` (or the TTY
 window). Grep it:
@@ -86,12 +101,27 @@ extraction:
 
 | Metric | Value |
 |---|---|
+Full track (`spring1.mp3`):
+
+| Metric | Value |
+|---|---|
 | bytes | 4,725,165 |
 | frames | 9,844 |
 | samples (s16, stereo) | 22,680,576 |
 | samples/frame | 1,152 |
 | peak abs | 19,162 |
 | FNV-1a64 of PCM | `0x14959ae70a367f99` |
+
+Embedded excerpt (`BENCH_FRAMES=600`, what the device binary carries):
+
+| Metric | Value |
+|---|---|
+| bytes | 288,045 |
+| frames | 600 |
+| samples (s16, stereo) | 1,382,400 |
+| samples/frame | 1,152 |
+| peak abs | 11,731 |
+| FNV-1a64 of PCM | `0x425288fcd2cdfe47` |
 
 This is the reference the device run must match. It also proves the extracted
 core is intact and 64-bit clean.
@@ -105,13 +135,13 @@ are **not yet filled in**. Expected output:
 bench: embedded music.mp3, 4725165 bytes
 waiting for SPU...
 
-frames            SPU N   PPU 9844
-samples           SPU M (decoded D)  PPU 22680576
+frames            SPU N   PPU 600
+samples           SPU M (decoded D)  PPU 1382400
 samples/frame     1152 (ref 1152)
 cycles total      ...
 cycles decode     ...
 cycles max frame  ...
-bytes consumed    ... of 4725165
+bytes consumed    ... of 288045
 frames bad        ...  status 1
 compared samples  ...
 differing samples ... (x%)

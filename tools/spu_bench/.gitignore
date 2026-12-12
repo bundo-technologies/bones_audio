@@ -17,3 +17,7 @@ ppu/spu_bench.self.map
 *.map
 *.elf
 *.self
+
+# host helpers
+host/trim
+host/refcheck

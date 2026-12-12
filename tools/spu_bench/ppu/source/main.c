@@ -53,8 +53,8 @@ static void rep(const char *fmt, ...)
 
 #define printf(...) rep(__VA_ARGS__)
 
-#define IN_BYTES (4u * 1024u * 1024u)   /* whole file, flat buffer */
-#define OUT_BYTES (32u * 1024u * 1024u) /* 16 MB of s16 = ~87 s stereo */
+#define IN_BYTES (2u * 1024u * 1024u)   /* flat bitstream buffer */
+#define OUT_BYTES (8u * 1024u * 1024u)  /* 4 M s16 samples = ~43 s stereo */
 
 static uint8_t *in_buf;
 static int16_t *out_buf;
