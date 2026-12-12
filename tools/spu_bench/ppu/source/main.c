@@ -18,6 +18,7 @@
 
 #include <sys/spu.h>
 #include <sys/event_queue.h>
+#include <lv2/systime.h>
 #include <sys/tty.h>
 #include <lv2/sysfs.h>
 
@@ -259,38 +260,97 @@ int main(int argc, char *argv[])
     sysSpuThreadConnectEvent(thread, evq, SPU_THREAD_EVENT_USER, SPUP);
     sysSpuThreadGroupStart(group);
 
-    printf("bench: spu running, waiting for event\n");
+    printf("bench: spu running, polling the control block\n");
     MARK("6 group started");
-    /* Short timeout so a stuck SPU becomes a diagnosis instead of a hang. */
-    rc = sysEventQueueReceive(evq, &event, 6ULL * 1000ULL * 1000ULL);
-    if (rc != 0)
+
+    /* sysEventQueueReceive blocks and RPCS3 ignores its timeout, so the job
+     * is tracked through the control block instead: the SPU publishes a stage
+     * and the PPU polls it. Completion is stage 3, written before the SPU
+     * sends its event, so the event is not needed for correctness. */
     {
-        cache_invalidate(&ctl, sizeof(ctl));
-        printf("event timeout (rc=%d)\n", rc);
-        MARK("7b event TIMEOUT");
-        printf("diag: spu alive word   %08x (%s)\n", params.alive,
-               params.alive == BENCH_ALIVE ? "SPU ENTERED MAIN"
-                                           : "SPU NEVER RAN");
-        printf("diag: ctl magic        %08x\n", ctl.magic);
-        printf("diag: ctl stage        %u  (0 none, 1 params, 2 loop, 3 done)\n",
-               ctl.stage);
-        printf("diag: ctl status       %u\n", ctl.status);
-        printf("diag: frames done      %llu\n",
-               (unsigned long long)ctl.frames_done);
-        printf("diag: bytes consumed   %llu\n",
-               (unsigned long long)ctl.bytes_consumed);
-        printf("diag: pcm samples      %llu\n",
-               (unsigned long long)ctl.pcm_samples);
-        /* Tear the group down so the emulator does not hang on our thread. */
-        sysSpuThreadGroupTerminate(group, 0);
+        u64 t0 = (u64)sysGetSystemTime();
+        u64 last_print = 0;
+        u64 stall_from = 0;
+        uint64_t last_frames = ~0ULL;
+        int finished = 0;
+
+        for (;;)
+        {
+            u64 now;
+            u64 elapsed;
+
+            cache_invalidate(&params, sizeof(params));
+            cache_invalidate(&ctl, sizeof(ctl));
+            now = (u64)sysGetSystemTime();
+            elapsed = now - t0;
+
+            if (ctl.stage == 3 && ctl.magic == BENCH_CTL_MAGIC)
+            {
+                finished = 1;
+                printf("bench: spu finished (stage 3, frames %llu)\n",
+                       (unsigned long long)ctl.frames_done);
+                MARK("7 control block done");
+                break;
+            }
+            if (elapsed > 30ULL * 1000ULL * 1000ULL)
+            {
+                printf("bench: timeout after %llu ms\n",
+                       (unsigned long long)(elapsed / 1000ULL));
+                break;
+            }
+            if (elapsed - last_print > 500ULL * 1000ULL)
+            {
+                last_print = elapsed;
+                printf("poll: %llu ms alive=%08x stage=%u frames=%llu\n",
+                       (unsigned long long)(elapsed / 1000ULL), params.alive,
+                       ctl.stage, (unsigned long long)ctl.frames_done);
+            }
+            if (ctl.frames_done != last_frames)
+            {
+                last_frames = ctl.frames_done;
+                stall_from = elapsed;
+            }
+            else if (elapsed - stall_from > 5ULL * 1000ULL * 1000ULL &&
+                     ctl.stage != 3)
+            {
+                printf("bench: no progress for 5 s at stage %u\n", ctl.stage);
+                MARK("7c stalled");
+                break;
+            }
+            /* 5 ms busy wait: no usleep in this toolchain's headers. */
+            {
+                u64 spin = (u64)sysGetSystemTime();
+                while ((u64)sysGetSystemTime() - spin < 5000ULL)
+                    ;
+            }
+        }
+
+        if (!finished)
+        {
+            cache_invalidate(&params, sizeof(params));
+            cache_invalidate(&ctl, sizeof(ctl));
+            printf("diag: spu alive word   %08x (%s)\n", params.alive,
+                   params.alive == BENCH_ALIVE ? "SPU ENTERED MAIN"
+                                               : "SPU NEVER RAN");
+            printf("diag: ctl magic        %08x\n", ctl.magic);
+            printf("diag: ctl stage        %u (0 none,1 params,2 loop,3 done)\n",
+                   ctl.stage);
+            printf("diag: frames done      %llu\n",
+                   (unsigned long long)ctl.frames_done);
+            printf("diag: bytes consumed   %llu\n",
+                   (unsigned long long)ctl.bytes_consumed);
+            MARK("7b not finished");
+            sysSpuThreadGroupTerminate(group, 0);
+        }
     }
+
     sysSpuThreadGroupJoin(group, NULL, NULL);
     sysSpuThreadDisconnectEvent(thread, SPU_THREAD_EVENT_USER, SPUP);
     sysSpuThreadGroupDestroy(group);
     sysSpuImageClose(&image);
-    printf("bench: spu finished (event rc=%d, magic %08x, frames %llu)\n",
-           rc, ctl.magic, (unsigned long long)ctl.frames_done);
-    MARK("7 event received");
+    printf("bench: spu joined (magic %08x, frames %llu)\n",
+           ctl.magic, (unsigned long long)ctl.frames_done);
+    MARK("7d group joined");
 
     if (ctl.magic != BENCH_CTL_MAGIC)
     {
