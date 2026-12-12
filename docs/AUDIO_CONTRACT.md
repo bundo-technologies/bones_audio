@@ -47,16 +47,26 @@ resized. The cue table is allocated once in `ba_init` at these limits.
 | Voice pool | fixed, allocated at init |
 | Clips | predecoded PCM at init, one buffer per registered cue |
 | Music | one streamed decoder + ring buffer |
-| Device | miniaudio with the `cellAudio` backend |
+| Device | miniaudio with the `cellAudio` backend (desktop: default host device) |
 
 No allocation per cue after init. The headless backend records calls only.
 
 ## 4. Backends
 
-- **PS3**: `src/ps3/` (fork of the old `platform/ps3/audio_bridge.c`), miniaudio
-  with `ma_ps3_cellaudio`; WAV is read explicitly little-endian.
-- **Null**: `src/audio_null.nim`, for host tests.
-- **Desktop** (later): miniaudio default device (ALSA/Pulse), same API.
+- **PS3** (default): `src/ps3/`, miniaudio with `ma_ps3_cellaudio`; WAV is
+  read explicitly little-endian. Bindings in `src/audio_ps3.nim`.
+- **Desktop** (`-d:bonesAudioDesktop`): `src/desktop/`, a fork of the PS3
+  backend whose only difference is the device: miniaudio's default backend
+  (ALSA/PulseAudio on Linux, CoreAudio on macOS, WASAPI on Windows). Same
+  mixer, same limits, same little-endian WAV reader. Bindings in
+  `src/audio_desktop.nim`.
+- **Null** (`-d:bonesAudioNull`): `src/audio_null.nim`, for host tests; no
+  device and no file IO.
+
+A machine without a sound device is not an error: the desktop smoke test
+(`make -f src/desktop/Makefile test`) exits 77 and the harness reports SKIP.
+`ba_init` returns 0 when no device can be opened, so the game keeps running
+silently.
 
 ## 5. SPU music decode (planned phase)
 

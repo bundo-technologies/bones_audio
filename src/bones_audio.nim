@@ -1,9 +1,11 @@
 ## bones_audio — deterministic audio interface.
 ##
-## The public API lives here; the backend is chosen at compile time
-## (`-d:bonesAudioNull` for the headless test backend, otherwise the PS3
-## backend). Backends are `include`d, so every call is a direct static call
-## with no runtime dispatch and no allocation per cue after init.
+## The public API lives here; the backend is chosen at compile time:
+##   -d:bonesAudioNull     headless test backend (no device)
+##   -d:bonesAudioDesktop  host device backend (ALSA/PulseAudio/CoreAudio/WASAPI)
+##   (neither)             PS3 backend (miniaudio cellAudio)
+## Backends are `include`d, so every call is a direct static call with no
+## runtime dispatch and no allocation per cue after init.
 ##
 ## See docs/AUDIO_CONTRACT.md for the normative behaviour.
 
@@ -27,5 +29,7 @@ type
 
 when defined(bonesAudioNull):
   include audio_null
+elif defined(bonesAudioDesktop):
+  include audio_desktop
 else:
   include audio_ps3
