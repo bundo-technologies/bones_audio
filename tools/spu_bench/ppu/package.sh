@@ -15,7 +15,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 OUT_DIR="${1:-$ROOT/build/spu_bench_pkg}"
-STAGE="$ROOT/build/spu_bench_stage"
+STAGE="${BENCH_STAGE:-$ROOT/build/spu_bench_stage}"
 
 CONTENT_ID="${CONTENT_ID:-UP0001-SPUBENCH_00-0000000000000000}"
 TITLE_ID="${TITLE_ID:-SPUBENCH0}"
@@ -41,7 +41,7 @@ for tool in "$PKG" "$SFO" "$MAKE_NPDRM"; do
   [[ -x "$tool" ]] || die "missing toolchain binary: $tool"
 done
 
-ELF="$HERE/spu_bench.elf"
+ELF="${BENCH_ELF:-$HERE/spu_bench.elf}"
 [[ -f "$ELF" ]] || die "missing $ELF; run make in $HERE first"
 
 mkdir -p "$OUT_DIR"

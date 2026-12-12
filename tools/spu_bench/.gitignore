@@ -21,3 +21,8 @@ ppu/spu_bench.self.map
 # host helpers
 host/trim
 host/refcheck
+probe/build/
+probe/probe.elf
+probe/probe.self
+probe/probe.fake.self
+probe/probe.map
