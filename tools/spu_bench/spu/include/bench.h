@@ -16,6 +16,11 @@ extern "C" {
 /* "BENC": the control block was written by the SPU decoder. */
 #define BENCH_CTL_MAGIC 0x42454E43u
 
+/* "ALIV": proves the SPU thread reached its entry point, written before any
+ * bitstream DMA so a hang in the first transfer is distinguishable from the
+ * thread never starting. */
+#define BENCH_ALIVE 0x414C4956u
+
 /* SPU -> PPU user-event port that reports job completion. */
 #define BENCH_SPUP_EVENT_EXIT 8u
 
@@ -27,7 +32,7 @@ typedef struct
     uint32_t in_size;      /* ring size; == in_bytes for a flat buffer */
     uint64_t out_ea;       /* main-memory PCM ring (s16, interleaved) */
     uint32_t out_size;     /* ring size in bytes */
-    uint32_t reserved0;
+    uint32_t alive;        /* SPU writes BENCH_ALIVE as its first action */
     uint64_t ctl_ea;       /* main-memory control block */
     uint64_t reserved1[8]; /* pad to 128 bytes */
 } BenchParams;
@@ -46,7 +51,9 @@ typedef struct
     uint64_t bytes_consumed;
     uint64_t pcm_samples;      /* s16 samples written to the ring */
     uint64_t samples_decoded;  /* s16 samples decoded in total */
-    uint64_t reserved[5];      /* pad to 128 bytes */
+    uint32_t stage;            /* coarse progress: 1 params, 2 loop, 3 done */
+    uint32_t reserved0;
+    uint64_t reserved[4];      /* pad to 128 bytes */
 } BenchCtl;
 
 #ifdef __cplusplus

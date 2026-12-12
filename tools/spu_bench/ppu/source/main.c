@@ -60,6 +60,17 @@ static void mark(const char *text)
  * file is written unbuffered line by line and is the authoritative record. */
 static FILE *g_report;
 
+/* MFC writes bypass the PPU cache, so the control block must be invalidated
+ * before it is read after a timeout. */
+static void cache_invalidate(const void *addr, unsigned long len)
+{
+    const char *p = (const char *)addr;
+    const char *end = p + len;
+    for (; p < end; p += 128)
+        __asm__ volatile ("dcbi 0, %0" :: "r"(p) : "memory");
+    __asm__ volatile ("sync" ::: "memory");
+}
+
 static void rep(const char *fmt, ...)
 {
     va_list ap;
@@ -239,6 +250,7 @@ int main(int argc, char *argv[])
     params.out_size = OUT_BYTES;
     params.ctl_ea = (uint64_t)(uintptr_t)&ctl;
     memset(&ctl, 0, sizeof(ctl));
+    params.alive = 0;
 
     arg.arg0 = (uint64_t)(uintptr_t)&params;
     sysSpuThreadInitialize(&thread, group, 0, &image, &attr, &arg);
@@ -249,10 +261,29 @@ int main(int argc, char *argv[])
 
     printf("bench: spu running, waiting for event\n");
     MARK("6 group started");
-    /* 60 s of wall clock; a hung decoder must not hang the emulator. */
-    rc = sysEventQueueReceive(evq, &event, 60ULL * 1000ULL * 1000ULL);
+    /* Short timeout so a stuck SPU becomes a diagnosis instead of a hang. */
+    rc = sysEventQueueReceive(evq, &event, 6ULL * 1000ULL * 1000ULL);
     if (rc != 0)
+    {
+        cache_invalidate(&ctl, sizeof(ctl));
         printf("event timeout (rc=%d)\n", rc);
+        MARK("7b event TIMEOUT");
+        printf("diag: spu alive word   %08x (%s)\n", params.alive,
+               params.alive == BENCH_ALIVE ? "SPU ENTERED MAIN"
+                                           : "SPU NEVER RAN");
+        printf("diag: ctl magic        %08x\n", ctl.magic);
+        printf("diag: ctl stage        %u  (0 none, 1 params, 2 loop, 3 done)\n",
+               ctl.stage);
+        printf("diag: ctl status       %u\n", ctl.status);
+        printf("diag: frames done      %llu\n",
+               (unsigned long long)ctl.frames_done);
+        printf("diag: bytes consumed   %llu\n",
+               (unsigned long long)ctl.bytes_consumed);
+        printf("diag: pcm samples      %llu\n",
+               (unsigned long long)ctl.pcm_samples);
+        /* Tear the group down so the emulator does not hang on our thread. */
+        sysSpuThreadGroupTerminate(group, 0);
+    }
     sysSpuThreadGroupJoin(group, NULL, NULL);
     sysSpuThreadDisconnectEvent(thread, SPU_THREAD_EVENT_USER, SPUP);
     sysSpuThreadGroupDestroy(group);

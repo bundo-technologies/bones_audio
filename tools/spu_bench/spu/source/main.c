@@ -17,6 +17,7 @@
 #include <spu_mfcio.h>
 #include <sys/spu_thread.h>
 #include <sys/spu_event.h>
+#include <stddef.h>
 
 #include "bench.h"
 #include "dr_mp3.h"
@@ -98,6 +99,12 @@ static uint32_t fetch_in(uint32_t from, uint32_t at, uint32_t want)
     return chunk;
 }
 
+static void ctl_push(uint64_t ctl_ea)
+{
+    mfc_put(&s_ctl, ctl_ea, sizeof(s_ctl), TAG_CTL, 0, 0);
+    wait_tag(TAG_CTL);
+}
+
 int main(uint64_t params_ea, uint64_t arg1, uint64_t arg2, uint64_t arg3)
 {
     uint32_t consumed = 0;    /* bitstream bytes handed to the decoder */
@@ -109,6 +116,15 @@ int main(uint64_t params_ea, uint64_t arg1, uint64_t arg2, uint64_t arg3)
     uint64_t cycles_max = 0;
 
     (void)arg1; (void)arg2; (void)arg3;
+
+    /* First action of the thread: prove the entry point was reached before
+     * any bitstream transfer can hang. */
+    {
+        uint32_t alive = BENCH_ALIVE;
+        mfc_put(&alive, params_ea + offsetof(BenchParams, alive),
+                sizeof(alive), TAG_CTL, 0, 0);
+        wait_tag(TAG_CTL);
+    }
 
     mfc_get(&s_params, params_ea, sizeof(s_params), TAG_CTL, 0, 0);
     wait_tag(TAG_CTL);
@@ -124,6 +140,8 @@ int main(uint64_t params_ea, uint64_t arg1, uint64_t arg2, uint64_t arg3)
     s_ctl.bytes_consumed = 0;
     s_ctl.pcm_samples = 0;
     s_ctl.samples_decoded = 0;
+    s_ctl.stage = 1;
+    ctl_push(s_params.ctl_ea);      /* params fetched, decoder initialised */
 
     drmp3dec_init(&s_dec);
 
@@ -191,8 +209,14 @@ int main(uint64_t params_ea, uint64_t arg1, uint64_t arg2, uint64_t arg3)
 
         s_ctl.frames_done++;
         s_ctl.bytes_consumed = consumed;
+        if ((s_ctl.frames_done & 255u) == 0)
+        {
+            s_ctl.stage = 2;
+            ctl_push(s_params.ctl_ea);   /* progress heartbeat */
+        }
     }
 
+    s_ctl.stage = 3;
     s_ctl.cycles_total = cycles_total;
     s_ctl.cycles_decode = cycles_decode;
     s_ctl.cycles_max_frame = cycles_max;
