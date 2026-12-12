@@ -1,0 +1,19 @@
+# Never commit game assets staged by the build
+ppu/data/music.mp3
+ppu/data/spu.bin
+ppu/data/*.h
+
+# Build products
+**/build/
+spu/bench_spu.elf
+spu/bench_spu.elf.map
+ppu/spu_bench.elf
+ppu/spu_bench.elf.map
+ppu/spu_bench.self
+ppu/spu_bench.fake.self
+ppu/spu_bench.self.map
+
+# Linker maps and stray build products
+*.map
+*.elf
+*.self

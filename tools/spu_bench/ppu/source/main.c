@@ -1,0 +1,289 @@
+/* PPU driver for the SPU MP3 decode bench.
+ *
+ * Loads the decoder ELF, hands it a real MP3 from the game's extracted
+ * music, collects the PCM the SPU produced, then decodes the same file on
+ * the PPU with dr_mp3 as the reference and compares sample by sample.
+ *
+ * The PPU side links only -llv2 (sysSpu*, sysEventQueue*); dr_mp3 is
+ * compiled in too, which is what makes the reference decode possible
+ * without libminiaudio.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <malloc.h>
+
+#include <sys/spu.h>
+#include <sys/event_queue.h>
+
+#include "bench.h"
+#include "spu_bin.h"     /* bin2s output for data/spu.bin */
+#include "music_mp3.h"  /* bin2s output for data/music.mp3 */
+#include "dr_mp3.h"
+
+#define SPUP BENCH_SPUP_EVENT_EXIT
+
+#define IN_BYTES (4u * 1024u * 1024u)   /* whole file, flat buffer */
+#define OUT_BYTES (32u * 1024u * 1024u) /* 16 MB of s16 = ~87 s stereo */
+
+static uint8_t *in_buf;
+static int16_t *out_buf;
+static BenchParams params __attribute__((aligned(128)));
+static BenchCtl ctl __attribute__((aligned(128)));
+
+static long file_size(FILE *f)
+{
+    long n;
+    fseek(f, 0, SEEK_END);
+    n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    return n;
+}
+
+/* Reference decode on the PPU: dr_mp3, exactly like the game does today. */
+static int reference_decode(const uint8_t *mp3, uint32_t bytes,
+                            int16_t *pcm, uint32_t pcm_capacity,
+                            uint32_t *frames, uint32_t *samples,
+                            uint32_t *spf_out)
+{
+    drmp3dec dec;
+    drmp3dec_frame_info info;
+    uint32_t pos = 0, out = 0;
+    int16_t frame[1152 * 2];
+
+    drmp3dec_init(&dec);
+    *frames = 0;
+    *samples = 0;
+
+    while (pos < bytes)
+    {
+        int n = drmp3dec_decode_frame(&dec, mp3 + pos, (int)(bytes - pos),
+                                      frame, &info);
+        uint32_t spf, ch, i;
+        int used = info.frame_bytes;
+        if (n <= 0 || used <= 0 || (uint32_t)used > bytes - pos)
+            break;
+        ch = (uint32_t)info.channels;
+        spf = (uint32_t)n;
+        if (*spf_out == 0)
+            *spf_out = spf;
+        for (i = 0; i < spf * ch; i++)
+        {
+            if (out >= pcm_capacity)
+                return -1;
+            pcm[out++] = frame[i];
+        }
+        pos += (uint32_t)used;
+        (*frames)++;
+    }
+    *samples = out;
+    return 0;
+}
+
+int main(int argc, char *argv[])
+{
+    sysSpuImage image;
+    sys_spu_group_t group;
+    sys_spu_thread_t thread;
+    sys_event_queue_t evq;
+    sys_event_t event;
+    sysSpuThreadArgument arg = { 0, 0, 0, 0 };
+    sysSpuThreadGroupAttribute grpattr;
+    sysSpuThreadAttribute attr;
+    sys_event_queue_attr_t evqattr = { SYS_EVENT_QUEUE_FIFO,
+                                       SYS_EVENT_QUEUE_PPU, "benchEvQ" };
+    FILE *f;
+    long size;
+    uint32_t frames_spu, frames_ref, samples_ref, spf_ref = 0;
+    int rc;
+    uint32_t i;
+
+    /* RPCS3 launches a .self without argv, so the MP3 is embedded by the
+     * build. An explicit path still works when the PPU binary is run from a
+     * shell with arguments. */
+    if (argc >= 2)
+    {
+        f = fopen(argv[1], "rb");
+        if (!f)
+        {
+            printf("cannot open %s\n", argv[1]);
+            return 1;
+        }
+        size = file_size(f);
+        if (size <= 0 || (unsigned long)size > IN_BYTES)
+        {
+            printf("bad file size %ld\n", size);
+            fclose(f);
+            return 1;
+        }
+    }
+    else
+    {
+        f = NULL;
+        size = (long)music_mp3_size;
+        printf("bench: embedded music.mp3, %ld bytes\n", size);
+    }
+
+    in_buf = (uint8_t *)memalign(128, IN_BYTES);
+    out_buf = (int16_t *)memalign(128, OUT_BYTES);
+    if (!in_buf || !out_buf)
+    {
+        printf("alloc failed\n");
+        return 1;
+    }
+    memset(in_buf, 0, IN_BYTES);
+    memset(out_buf, 0, OUT_BYTES);
+    if (f != NULL)
+    {
+        if (fread(in_buf, 1, (size_t)size, f) != (size_t)size)
+        {
+            printf("short read\n");
+            fclose(f);
+            return 1;
+        }
+        fclose(f);
+        printf("bench: %s, %ld bytes\n", argv[1], size);
+    }
+    else
+    {
+        memcpy(in_buf, music_mp3, (size_t)size);
+    }
+
+    /* ---- run the SPU decoder ---- */
+    sysSpuThreadGroupAttributeInitialize(grpattr);
+    sysSpuThreadAttributeInitialize(attr);
+
+    sysSpuInitialize(6, 0);
+    rc = sysSpuImageImport(&image, spu_bin, 0);
+    if (rc != 0)
+    {
+        printf("image import failed: %d\n", rc);
+        return 1;
+    }
+    sysSpuThreadGroupAttributeName(grpattr, "benchgrp");
+    sysSpuThreadAttributeName(attr, "benchthr");
+    sysSpuThreadGroupCreate(&group, 1, 100, &grpattr);
+    sysEventQueueCreate(&evq, &evqattr, 0x4242, 16);
+
+    params.in_ea = (uint64_t)(uintptr_t)in_buf;
+    params.in_bytes = (uint32_t)size;
+    params.in_size = (uint32_t)size;
+    params.out_ea = (uint64_t)(uintptr_t)out_buf;
+    params.out_size = OUT_BYTES;
+    params.ctl_ea = (uint64_t)(uintptr_t)&ctl;
+    memset(&ctl, 0, sizeof(ctl));
+
+    arg.arg0 = (uint64_t)(uintptr_t)&params;
+    sysSpuThreadInitialize(&thread, group, 0, &image, &attr, &arg);
+    sysSpuThreadSetConfiguration(thread,
+                                 SPU_SIGNAL1_OVERWRITE | SPU_SIGNAL2_OVERWRITE);
+    sysSpuThreadConnectEvent(thread, evq, SPU_THREAD_EVENT_USER, SPUP);
+    sysSpuThreadGroupStart(group);
+
+    printf("waiting for SPU...\n");
+    /* 60 s of wall clock; a hung decoder must not hang the emulator. */
+    rc = sysEventQueueReceive(evq, &event, 60ULL * 1000ULL * 1000ULL);
+    if (rc != 0)
+        printf("event timeout (rc=%d)\n", rc);
+    sysSpuThreadGroupJoin(group, NULL, NULL);
+    sysSpuThreadDisconnectEvent(thread, SPU_THREAD_EVENT_USER, SPUP);
+    sysSpuThreadGroupDestroy(group);
+    sysSpuImageClose(&image);
+
+    if (ctl.magic != BENCH_CTL_MAGIC)
+    {
+        printf("SPU produced no control block (magic %08x)\n", ctl.magic);
+        return 1;
+    }
+    frames_spu = (uint32_t)ctl.frames_done;
+
+    /* ---- reference decode on the PPU ---- */
+    {
+        int16_t *ref = (int16_t *)memalign(128, OUT_BYTES);
+        if (!ref)
+        {
+            printf("alloc failed\n");
+            return 1;
+        }
+        memset(ref, 0, OUT_BYTES);
+        if (reference_decode(in_buf, (uint32_t)size, ref,
+                             OUT_BYTES / 2, &frames_ref, &samples_ref,
+                             &spf_ref) != 0)
+        {
+            printf("reference decode overflow\n");
+            return 1;
+        }
+
+        {
+            uint32_t n = (uint32_t)ctl.pcm_samples;
+            if (samples_ref < n)
+                n = samples_ref;
+            {
+                long long max_abs = 0;
+                double se = 0.0, sig = 0.0;
+                uint32_t diff = 0;
+                for (i = 0; i < n; i++)
+                {
+                    long long d = (long long)out_buf[i] - (long long)ref[i];
+                    long long a = d < 0 ? -d : d;
+                    if (a != 0)
+                        diff++;
+                    if (a > max_abs)
+                        max_abs = a;
+                    se += (double)d * (double)d;
+                    sig += (double)ref[i] * (double)ref[i];
+                }
+                printf("\n");
+                printf("frames            SPU %u   PPU %u\n",
+                       frames_spu, frames_ref);
+                printf("samples           SPU %llu (decoded %llu)  PPU %u\n",
+                       (unsigned long long)ctl.pcm_samples,
+                       (unsigned long long)ctl.samples_decoded, samples_ref);
+                printf("samples/frame     %llu (ref %u)\n",
+                       (unsigned long long)ctl.samples_per_frame, spf_ref);
+                printf("cycles total      %llu\n",
+                       (unsigned long long)ctl.cycles_total);
+                printf("cycles decode     %llu\n",
+                       (unsigned long long)ctl.cycles_decode);
+                printf("cycles max frame  %llu\n",
+                       (unsigned long long)ctl.cycles_max_frame);
+                printf("bytes consumed    %llu of %ld\n",
+                       (unsigned long long)ctl.bytes_consumed, size);
+                printf("frames bad        %llu  status %u\n",
+                       (unsigned long long)ctl.frames_bad, ctl.status);
+                if (n > 0)
+                {
+                    double snr = (se > 0.0 && sig > 0.0)
+                                     ? 10.0 * log10(sig / se)
+                                     : 999.0;
+                    printf("compared samples  %u\n", n);
+                    printf("differing samples %u (%.6f%%)\n", diff,
+                           n ? (100.0 * diff / n) : 0.0);
+                    printf("max abs error     %lld\n", max_abs);
+                    printf("snr               %.2f dB%s\n", snr,
+                           max_abs == 0 ? "  (bit-exact)" : "");
+                    if (frames_spu > 0)
+                    {
+                        double cyc = (double)ctl.cycles_decode / frames_spu;
+                        double rt = (double)ctl.cycles_max_frame /
+                                    (24.0e-3 * 3.2e9);
+                        printf("cycles/frame avg  %.1f\n", cyc);
+                        printf("worst frame       %.3f x realtime "
+                               "(24 ms @ 3.2 GHz)\n", rt);
+                    }
+                }
+                else
+                {
+                    printf("no PCM produced\n");
+                }
+            }
+        }
+        free(ref);
+    }
+
+    free(in_buf);
+    free(out_buf);
+    return 0;
+}
