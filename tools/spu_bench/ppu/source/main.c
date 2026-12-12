@@ -18,6 +18,8 @@
 
 #include <sys/spu.h>
 #include <sys/event_queue.h>
+#include <sys/tty.h>
+#include <lv2/sysfs.h>
 
 #include "bench.h"
 #include "spu_bin.h"     /* bin2s output for data/spu.bin */
@@ -28,7 +30,30 @@
 
 /* Bumped whenever the reporting path changes, so a log can be tied to a
  * binary even when the tty stream is lost. */
-#define BENCH_TAG "v2:file-report"
+#define BENCH_TAG "v3:bisect"
+
+#define MARK_PATH "/dev_hdd0/tmp/spu_bench_mark.txt"
+
+/* Boot bisect marker. Writes through the raw lv2 tty syscall and appends to
+ * a file with the raw sysfs calls, opening per call, so nothing depends on
+ * newlib buffering and a marker cannot be lost by an abnormal exit. */
+static void mark(const char *text)
+{
+    u32 written = 0;
+    s32 fd = -1;
+    u64 fwritten = 0;
+    size_t len = strlen(text);
+
+    sysTtyWrite(2, text, (u32)len, &written);
+    if (sysFsOpen(MARK_PATH, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_APPEND,
+                  &fd, NULL, 0) == 0)
+    {
+        sysFsWrite(fd, text, (u64)len, &fwritten);
+        sysFsClose(fd);
+    }
+}
+
+#define MARK(tag) do { mark("MARK " tag "\n"); } while (0)
 
 /* Results go to the tty AND to a file. RPCS3 boots a .self with no argv and
  * can tear the process down before newlib flushes a buffered stdout, so the
@@ -128,9 +153,11 @@ int main(int argc, char *argv[])
     int rc;
     uint32_t i;
 
+    MARK("1 main entry");
     setvbuf(stdout, NULL, _IONBF, 0);
     g_report = fopen("/dev_hdd0/tmp/spu_bench.txt", "w");
     printf("bench: start (%s)\n", BENCH_TAG);
+    MARK("2 report open");
 
     /* RPCS3 launches a .self without argv, so the MP3 is embedded by the
      * build. An explicit path still works when the PPU binary is run from a
@@ -168,6 +195,7 @@ int main(int argc, char *argv[])
     memset(in_buf, 0, IN_BYTES);
     memset(out_buf, 0, OUT_BYTES);
     printf("bench: buffers ok (in %u, out %u bytes)\n", IN_BYTES, OUT_BYTES);
+    MARK("3 buffers alloc");
     if (f != NULL)
     {
         if (fread(in_buf, 1, (size_t)size, f) != (size_t)size)
@@ -190,6 +218,7 @@ int main(int argc, char *argv[])
 
     sysSpuInitialize(6, 0);
     printf("bench: sysSpuInitialize done\n");
+    MARK("4 sysSpuInitialize");
     rc = sysSpuImageImport(&image, spu_bin, 0);
     if (rc != 0)
     {
@@ -197,6 +226,7 @@ int main(int argc, char *argv[])
         return 1;
     }
     printf("bench: image import ok\n");
+    MARK("5 sysSpuImageImport");
     sysSpuThreadGroupAttributeName(grpattr, "benchgrp");
     sysSpuThreadAttributeName(attr, "benchthr");
     sysSpuThreadGroupCreate(&group, 1, 100, &grpattr);
@@ -218,6 +248,7 @@ int main(int argc, char *argv[])
     sysSpuThreadGroupStart(group);
 
     printf("bench: spu running, waiting for event\n");
+    MARK("6 group started");
     /* 60 s of wall clock; a hung decoder must not hang the emulator. */
     rc = sysEventQueueReceive(evq, &event, 60ULL * 1000ULL * 1000ULL);
     if (rc != 0)
@@ -228,6 +259,7 @@ int main(int argc, char *argv[])
     sysSpuImageClose(&image);
     printf("bench: spu finished (event rc=%d, magic %08x, frames %llu)\n",
            rc, ctl.magic, (unsigned long long)ctl.frames_done);
+    MARK("7 event received");
 
     if (ctl.magic != BENCH_CTL_MAGIC)
     {
@@ -320,6 +352,7 @@ int main(int argc, char *argv[])
         free(ref);
     }
 
+    MARK("8 done");
     printf("bench: done\n");
     if (g_report != NULL)
         fclose(g_report);
