@@ -1,34 +1,38 @@
 ## Headless backend: records calls so tests can assert behaviour without a
-## device. Used with `-dBonesAudioNull`.
+## device. Used with `-d:bonesAudioNull`.
+
+type NullCue = object
+  files: seq[string]
+  gain: float32
 
 var
   nullReady = false
   nullStats = AudioStats()
-  nullClips: seq[string]
+  nullCues: seq[NullCue]
   nullMusic: string
   nullMaster = 1.0'f32
   nullSfx = 0.9'f32
   nullMusicVolume = 0.55'f32
 
 proc audioInit*(root: string): bool =
-  nullClips = @[]
+  nullCues = @[]
   nullStats = AudioStats()
   nullMusic = ""
   nullReady = true
   true
 
-proc audioClip*(index: int, file: string): bool =
-  if not nullReady or index < 0 or file.len == 0:
-    nullStats.error = ord(aeClip)
+proc audioCue*(index: int, gain: float32, files: openArray[string]): bool =
+  if not nullReady or index < 0 or files.len == 0:
+    nullStats.error = ord(aeCue)
     return false
-  while nullClips.len <= index:
-    nullClips.add ""
-  nullClips[index] = file
-  nullStats.clips = int32(nullClips.len)
+  while nullCues.len <= index:
+    nullCues.add NullCue()
+  nullCues[index] = NullCue(files: @files, gain: gain)
+  nullStats.cues = int32(nullCues.len)
   true
 
 proc audioPlay*(cue: int) =
-  if nullReady and cue >= 0 and cue < nullClips.len and nullClips[cue].len > 0:
+  if nullReady and cue >= 0 and cue < nullCues.len and nullCues[cue].files.len > 0:
     nullStats.plays += 1
 
 proc audioMusic*(name: string) =
@@ -60,3 +64,5 @@ proc audioShutdown*() =
 proc audioStats*(): AudioStats = nullStats
 proc audioLastError*(): AudioError = cast[AudioError](nullStats.error)
 proc audioCurrentMusic*(): string = nullMusic
+proc audioCueFiles*(index: int): seq[string] =
+  if index >= 0 and index < nullCues.len: nullCues[index].files else: @[]

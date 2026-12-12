@@ -6,9 +6,11 @@ everywhere.
 
 ## 1. Model
 
-- The caller owns the **cue table**: it registers each clip with
-  `ba_clip(index, file)` after `ba_init(root)`. `index` is the game's cue id
-  and `file` a name under `root` (WAV for effects).
+- The caller owns the **cue table**: it registers each cue with
+  `ba_cue(index, gain, files, count)` after `ba_init(root)`. `index` is the
+  game's cue id, `gain` its per-cue volume and `files` the variants, as names
+  under `root` (WAV for effects). A cue with several files plays them
+  round-robin, one per `ba_play`.
 - Unknown or unregistered cues are ignored by `ba_play`.
 - There is exactly **one music stream**; `ba_music(name)` replaces the current
   track (`""`/NULL stops it). Music files live under `root/music`.

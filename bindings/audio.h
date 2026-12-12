@@ -5,7 +5,7 @@
  *
  * The canonical API is defined in Nim (src/bones_audio.nim). This header is
  * the shared contract for the C backends: it fixes the entry-point names, the
- * clip registration model (the caller owns the cue table) and the volume
+ * cue registration model (the caller owns the cue table) and the volume
  * range (0.0 .. 1.0).
  */
 
@@ -13,17 +13,20 @@
 extern "C" {
 #endif
 
-/* Starts the device and clears the clip table. Returns 1 on success. */
+/* Starts the device and clears the cue table. Returns 1 on success. */
 int ba_init(const char *root);
 
-/* Registers and loads one clip. `index` is the caller's cue id; `file` is a
- * file name under `root` (for example "coin.wav"). Returns 1 on success. */
-int ba_clip(int index, const char *file);
+/* Registers one cue: `index` is the caller's cue id, `gain` its per-cue
+ * volume (0.0 .. 1.0, applied on top of the sfx and master gains) and
+ * `files` the variants to pick from at random, as names under `root`
+ * (for example "coin.wav"). A cue with more than one file plays one of them
+ * round-robin. Returns 1 when at least one file loaded. */
+int ba_cue(int index, float gain, const char *const *files, int count);
 
 /* Plays a registered cue. Unknown or unloaded cues are ignored. */
 void ba_play(int cue);
 
-/* Starts a music track by file stem under root/music ("""" or NULL stops). */
+/* Starts a music track by file stem under root/music ("" or NULL stops). */
 void ba_music(const char *name);
 
 /* Pumps the music stream and the voice pool. Call once per game tick. */

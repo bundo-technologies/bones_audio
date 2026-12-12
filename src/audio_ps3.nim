@@ -3,7 +3,8 @@
 ## `ba_init` and a `baInit` wrapper would be the same identifier.
 
 proc cBaInit(root: cstring): cint {.importc: "ba_init", cdecl.}
-proc cBaClip(index: cint, file: cstring): cint {.importc: "ba_clip", cdecl.}
+proc cBaCue(index: cint, gain: cfloat, files: ptr cstring,
+            count: cint): cint {.importc: "ba_cue", cdecl.}
 proc cBaPlay(cue: cint) {.importc: "ba_play", cdecl.}
 proc cBaMusic(name: cstring) {.importc: "ba_music", cdecl.}
 proc cBaUpdate() {.importc: "ba_update", cdecl.}
@@ -16,11 +17,24 @@ proc cBaGetMusicVolume(): cfloat {.importc: "ba_get_music_volume", cdecl.}
 proc cBaReady(): cint {.importc: "ba_ready", cdecl.}
 proc cBaShutdown() {.importc: "ba_shutdown", cdecl.}
 
+## Registration happens once at boot, so building the temporary cstring array
+## here is the only allocation this backend performs.
+var cueFiles: seq[seq[cstring]]
+
 proc audioInit*(root: string): bool =
+  cueFiles = newSeq[seq[cstring]]()
   cBaInit(root.cstring) != 0
 
-proc audioClip*(index: int, file: string): bool =
-  cBaClip(cint(index), file.cstring) != 0
+proc audioCue*(index: int, gain: float32, files: openArray[string]): bool =
+  if index < 0 or files.len == 0:
+    return false
+  while cueFiles.len <= index:
+    cueFiles.add @[]
+  var names = newSeq[cstring](files.len)
+  for i in 0 ..< files.len:
+    names[i] = files[i].cstring
+  cueFiles[index] = names
+  cBaCue(cint(index), cfloat(gain), names[0].addr, cint(names.len)) != 0
 
 proc audioPlay*(cue: int) =
   cBaPlay(cint(cue))
@@ -48,3 +62,4 @@ proc audioReady*(): bool = cBaReady() != 0
 
 proc audioShutdown*() =
   cBaShutdown()
+  cueFiles = @[]

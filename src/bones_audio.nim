@@ -3,7 +3,7 @@
 ## The public API lives here; the backend is chosen at compile time
 ## (`-d:bonesAudioNull` for the headless test backend, otherwise the PS3
 ## backend). Backends are `include`d, so every call is a direct static call
-## with no runtime dispatch and no allocation after init.
+## with no runtime dispatch and no allocation per cue after init.
 ##
 ## See docs/AUDIO_CONTRACT.md for the normative behaviour.
 
@@ -13,16 +13,16 @@ const
 
 type
   AudioStats* = object
-    ## Diagnostics: registered clips, cues played since init and the last
+    ## Diagnostics: registered cues, cues played since init and the last
     ## error (0 = ok).
-    clips*: int32
+    cues*: int32
     plays*: int32
     error*: int32
 
   AudioError* = enum
     aeOk = 0
     aeInit = 1
-    aeClip = 2
+    aeCue = 2
     aeDevice = 3
 
 when defined(bonesAudioNull):

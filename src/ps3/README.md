@@ -16,7 +16,7 @@ src/ps3/
 
 ```
 int  ba_init(const char *root);
-int  ba_clip(int index, const char *file);
+int  ba_cue(int index, float gain, const char *const *files, int count);
 void ba_play(int cue);
 void ba_music(const char *name);
 void ba_update(void);
@@ -32,8 +32,9 @@ void ba_shutdown(void);
 
 ## What to change from audio_bridge.c
 
-- Remove the built-in cue table: clips arrive through `ba_clip`, so the game's
-  `Sfx` enum is the only source of truth.
+- Remove the built-in cue table: cues arrive through `ba_cue` (file names,
+  variants, per-cue gain), so the game's `Sfx` enum and the extracted
+  `manifest.json` are the only sources of truth.
 - Keep the miniaudio `cellAudio` backend, the voice pool, the music ring
   buffer, the explicit little-endian WAV reader and the per-cue log line for
   missing files.
