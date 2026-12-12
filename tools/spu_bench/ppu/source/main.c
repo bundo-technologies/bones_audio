@@ -56,6 +56,21 @@ static void mark(const char *text)
 
 #define MARK(tag) do { mark("MARK " tag "\n"); } while (0)
 
+/* Append one line to the same marker file, for diagnostics that are too
+ * dynamic for a static MARK tag. */
+static void file_line(const char *text)
+{
+    s32 fd = -1;
+    u64 written = 0;
+    size_t len = strlen(text);
+    if (sysFsOpen(MARK_PATH, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_APPEND,
+                  &fd, NULL, 0) == 0)
+    {
+        sysFsWrite(fd, text, (u64)len, &written);
+        sysFsClose(fd);
+    }
+}
+
 /* Results go to the tty AND to a file. RPCS3 boots a .self with no argv and
  * can tear the process down before newlib flushes a buffered stdout, so the
  * file is written unbuffered line by line and is the authoritative record. */
@@ -273,11 +288,21 @@ int main(int argc, char *argv[])
         u64 stall_from = 0;
         uint64_t last_frames = ~0ULL;
         int finished = 0;
+        unsigned long iter = 0;
 
-        for (;;)
+        /* First instructions of the loop, before any cache op or clock read:
+         * if this line never reaches the file the loop itself is not running. */
+        MARK("7 loop enter");
+        file_line("LOOP enter\n");
+
+        for (;; iter++)
         {
             u64 now;
             u64 elapsed;
+            char line[128];
+
+            if ((iter & 63UL) == 0)
+                file_line("LOOP iter\n");
 
             cache_invalidate(&params, sizeof(params));
             cache_invalidate(&ctl, sizeof(ctl));
@@ -292,38 +317,48 @@ int main(int argc, char *argv[])
                 MARK("7 control block done");
                 break;
             }
-            if (elapsed > 30ULL * 1000ULL * 1000ULL)
-            {
-                printf("bench: timeout after %llu ms\n",
-                       (unsigned long long)(elapsed / 1000ULL));
-                break;
-            }
-            if (elapsed - last_print > 500ULL * 1000ULL)
+            /* Show the first pass immediately, then every 500 ms. */
+            if (iter == 0 || elapsed - last_print > 500ULL * 1000ULL)
             {
                 last_print = elapsed;
-                printf("poll: %llu ms alive=%08x stage=%u frames=%llu\n",
-                       (unsigned long long)(elapsed / 1000ULL), params.alive,
-                       ctl.stage, (unsigned long long)ctl.frames_done);
+                snprintf(line, sizeof(line),
+                         "poll %lu: %llu ms alive=%08x stage=%u frames=%llu\n",
+                         iter, (unsigned long long)(elapsed / 1000ULL),
+                         params.alive, ctl.stage,
+                         (unsigned long long)ctl.frames_done);
+                printf("poll: %s", line + 6);
+                file_line(line);
             }
             if (ctl.frames_done != last_frames)
             {
                 last_frames = ctl.frames_done;
                 stall_from = elapsed;
             }
-            else if (elapsed - stall_from > 5ULL * 1000ULL * 1000ULL &&
+            else if (iter > 200 && elapsed - stall_from > 5ULL * 1000ULL * 1000ULL &&
                      ctl.stage != 3)
             {
                 printf("bench: no progress for 5 s at stage %u\n", ctl.stage);
                 MARK("7c stalled");
                 break;
             }
-            /* 5 ms busy wait: no usleep in this toolchain's headers. */
+            /* Iteration cap as a clock-independent backstop: each pass is
+             * roughly 5 ms, so this is about 60 s of spinning. */
+            if (iter > 12000)
             {
-                u64 spin = (u64)sysGetSystemTime();
-                while ((u64)sysGetSystemTime() - spin < 5000ULL)
-                    ;
+                printf("bench: iteration cap reached\n");
+                MARK("7e iter cap");
+                break;
+            }
+            /* Short idle gap. Counted, not timed: if sysGetSystemTime() does
+             * not advance under the emulator, a clock-bounded spin would hang
+             * here and hide everything after the first poll. */
+            {
+                volatile unsigned long spin = 0;
+                while (spin < 40000UL)
+                    spin++;
             }
         }
+        file_line(finished ? "LOOP finished\n" : "LOOP exit not finished\n");
 
         if (!finished)
         {
