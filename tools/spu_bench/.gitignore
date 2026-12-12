@@ -26,3 +26,4 @@ probe/probe.elf
 probe/probe.self
 probe/probe.fake.self
 probe/probe.map
+host/spu_sim
