@@ -1,11 +1,22 @@
 # SPU MP3 decode bench
 
 Standalone measurement of moving the music decode from the PPU to one SPU.
-It answers one question with numbers: **can dr_mp3 (minimp3) decode MP3 on an
-SPU fast enough, with acceptable quality?**
+The question: **can dr_mp3 (minimp3) decode MP3 on an SPU fast enough, with
+acceptable quality?**
 
-Nothing here is linked into the game. `bones_audio` and the game build are
-untouched; the bench is self-contained under `tools/spu_bench/`.
+Nothing here is linked into the game; the bench is self-contained under
+`tools/spu_bench/`.
+
+## Status (read this first)
+
+| | |
+|---|---|
+| **Algorithm: proven** | `host/spu_sim.c` runs the *same* SPU decode loop on the host (memcpy instead of MFC). On the 600-frame excerpt it produces PCM identical to the reference: `0x425288fcd2cdfe47`, 1,382,400 samples. |
+| **SPU runtime: blocked** | In RPCS3 the binary boots, resolves imports and starts the SPU group (`MARK 6`), but the SPU thread never enters the decode loop (`LOOP enter` never reaches the marker file) and never signals. |
+| **Decision: pending hardware** | RPCS3 cycles are not hardware cycles, so the realtime factor can only be decided on a PS3. The bench is stopped until one is available. |
+
+In one line: **the decoder and the loop are correct; what is missing is the SPU
+runtime integration, and the cycle gate needs a console.**
 
 ## What it does
 
@@ -29,8 +40,11 @@ untouched; the bench is self-contained under `tools/spu_bench/`.
 common/dr_mp3.{h,c}   dr_mp3 0.7.3 core extracted verbatim from
                       miniaudio 0.11.25 (public domain / MIT-0)
 spu/                  SPU decoder (PSL1GHT spu_rules)
-ppu/                  PPU driver + dr_mp3 reference decode (-llv2 -lm)
-host/refcheck.c       host-side reference check (validates the extraction)
+ppu/                  PPU driver + dr_mp3 reference decode, and package.sh
+probe/                tiny boot-sanity binary (same build chain)
+host/refcheck.c       host reference decode (validates the extraction)
+host/spu_sim.c        host simulation of the SPU loop (the algorithm proof)
+host/trim.c           cuts the embedded MP3 to BENCH_FRAMES
 ```
 
 ## Build
@@ -50,11 +64,16 @@ and from `package.sh` a staged `PARAM.SFO` + `USRDIR/EBOOT.BIN` plus a `.pkg`.
 
 `BENCH_MP3` defaults to the game checkout's `build/audio/music/spring1.mp3`,
 and `BENCH_FRAMES` (default 600) trims it to an excerpt: embedding the whole
-4.7 MB track produced a multi-megabyte data segment, and RPCS3 refused to
-lock a process image that large.
+4.7 MB track produced a multi-megabyte data segment.
 
 `make clean` removes the SPU build, the staged `data/*`, and both binaries.
 The staged MP3 and the SPU ELF are gitignored and never committed.
+
+Host helpers (no PS3 toolchain needed):
+
+```sh
+make -C tools/spu_bench/host        # trim, refcheck, spu_sim
+```
 
 ## Run
 
@@ -67,40 +86,45 @@ RPCS3, in order of preference:
    (`make_self`) binary and aborts without a PARAM.SFO.
 3. **`.elf`** — `Boot → Boot executable` → `ppu/spu_bench.elf`.
 
-
-The MP3 is embedded, so no file access is needed. The report is printed with
-`printf`, which arrives as `sys_tty_write` lines in `RPCS3.log` (or the TTY
-window). Grep it:
+The MP3 is embedded, so no file access is needed. Output goes to the tty and,
+for diagnostics, to `/dev_hdd0/tmp/spu_bench.txt` (and `spu_bench_mark.txt` for
+boot markers). Grep the RPCS3 log with:
 
 ```sh
-grep -a "bench:\|frames \|samples\|cycles\|max abs\|snr\|differing" RPCS3.log
+grep -a "bench:\|MARK\|poll:\|diag:\|LOOP\|frames \|cycles\|snr" RPCS3.log
 ```
 
 On a shell (PPU binary with args), `./spu_bench.elf file.mp3` overrides the
 embedded track.
 
+### Where the RPCS3 run stops
+
+The current binary reaches `MARK 6 group started` and prints
+`bench: spu running, polling the control block`, but the marker file never
+receives `LOOP enter`: the SPU thread does not reach its entry point (or never
+starts). That is a runtime-integration issue, not a decoder issue, which the
+host simulation already rules out. Debugging it further is on hold; the bench
+resumes when a console is available for the real cycle gate.
+
 ## Static footprint (measured, `spu-size` / `spu-nm`)
 
 | Item | Bytes |
 |---|---|
-| `.text` | 38,416 |
+| `.text` | 38,752 |
 | `.data` (rodata) | 800 |
 | `s_in` bitstream staging | 32,768 |
 | `s_out` PCM staging | 16,384 |
 | `s_dec` decoder state | 22,904 |
 | control + params + info | 244 |
-| **Total** | **~111.7 KB** |
+| **Total** | **~112 KB** |
 
 That is **44 % of the 256 KB local store**, leaving room for a real ring
 buffer, a second decoder instance, or mixing work.
 
 ## Host reference decode (measured)
 
-Same dr_mp3 core, x86-64 with hardware FPU, `spring1.mp3` from the current
-extraction:
+Same dr_mp3 core, x86-64 with hardware FPU.
 
-| Metric | Value |
-|---|---|
 Full track (`spring1.mp3`):
 
 | Metric | Value |
@@ -123,18 +147,15 @@ Embedded excerpt (`BENCH_FRAMES=600`, what the device binary carries):
 | peak abs | 11,731 |
 | FNV-1a64 of PCM | `0x425288fcd2cdfe47` |
 
-This is the reference the device run must match. It also proves the extracted
-core is intact and 64-bit clean.
+`host/spu_sim` reproduces the excerpt hash exactly through the SPU loop, so
+the loop is bit-exact by construction. This also proves the extracted core is
+intact and 64-bit clean.
 
-## Device run (pending)
+## Device run (stopped, pending hardware)
 
-The RPCS3 session is owned by the coordinator, so the device numbers below
-are **not yet filled in**. Expected output:
+When a console run exists, the report looks like:
 
 ```
-bench: embedded music.mp3, 4725165 bytes
-waiting for SPU...
-
 frames            SPU N   PPU 600
 samples           SPU M (decoded D)  PPU 1382400
 samples/frame     1152 (ref 1152)
@@ -157,14 +178,12 @@ worst frame       ... x realtime (24 ms @ 3.2 GHz)
   3.2 GHz has ~76.8 M cycles in that window; a frame is realtime-safe if
   `cycles max frame` stays well under it.
 - **RPCS3 cycles are not hardware cycles.** RPCS3 emulates SPU behaviour, not
-  timing. Treat its decrementer as a lower bound (an emulator path can be
-  faster or slower). The decision number is the one from a real PS3; the
-  counter is instrumented for that (`cycles_total`, `cycles_decode`,
-  `cycles_max_frame`).
-- **Quality**: `max abs error 0` and `snr` at the ceiling means the SPU
-  produced bit-identical PCM to the PPU reference. Any difference comes from
-  soft-float rounding on the SPU (no FPU): expect small errors; the
-  acceptance bar is SNR ≥ 90 dB and a negligible maximum error.
+  timing. Treat its decrementer as a bound. The decision number is the one
+  from a real PS3; the counter is instrumented for that (`cycles_total`,
+  `cycles_decode`, `cycles_max_frame`).
+- **Quality**: `max abs error 0` means the SPU produced bit-identical PCM to
+  the PPU reference. Any difference comes from soft-float rounding on the SPU
+  (no FPU); the acceptance bar is SNR ≥ 90 dB and a negligible maximum error.
 
 ## Decision rule
 
