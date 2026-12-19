@@ -1,18 +1,22 @@
-# PS3 backend (C)
+# PS3 backend (Nim, cellAudio)
 
-Fork of `platform/ps3/audio_bridge.c`, exposed as the bones_audio PS3 backend.
-Owner: Arquitetura A.
+The PS3 device backend lives in `src/audio_ps3.nim`: direct bindings to
+`cellAudioInit`/`cellAudioPortOpen`/`cellAudioPortStart`, the notify event
+queue, and one PPU thread that fills the port blocks from the shared mixer.
+The mixer itself is `src/audio_mixer.nim`, shared with every other backend.
 
 ## Source layout
 
 ```
-src/ps3/
-  audio.c        device, voice pool, cue table, music stream, volumes
-  audio.h        internal header
-  Makefile.ps3   standalone PPU build check
+src/audio_ps3.nim     cellAudio bindings + device thread
+src/audio_mixer.nim   shared mixer (cues, voices, queue, music ring, volumes)
+src/ps3/Makefile.ps3  host `nim check` of the PS3 path
 ```
 
 ## C ABI (bindings/audio.h)
+
+The ABI is unchanged and is exported from Nim (`{.exportc, cdecl.}` in
+`src/bones_audio.nim`):
 
 ```
 int  ba_init(const char *root);
@@ -30,23 +34,20 @@ int  ba_ready(void);
 void ba_shutdown(void);
 ```
 
-## What to change from audio_bridge.c
+## Building for the PS3
 
-- Remove the built-in cue table: cues arrive through `ba_cue` (file names,
-  variants, per-cue gain), so the game's `Sfx` enum and the extracted
-  `manifest.json` are the only sources of truth.
-- Keep the miniaudio `cellAudio` backend, the voice pool, the music ring
-  buffer, the explicit little-endian WAV reader and the per-cue log line for
-  missing files.
-- Keep the volume curve and defaults (`sfx 0.90`, `music 0.55`, master 1.0).
-- `ba_update` must stay non-blocking on the game thread.
+The PPU build is driven by the game's PSL1GHT Nim cross configuration and
+links `-laudio -lsysutil` (cellAudio and the event queue). This repository
+does not carry the PS3DEV toolchain, so `make -f src/ps3/Makefile.ps3` only
+runs `nim check` on the device source.
 
-## Planned: SPU decode
+The port struct layouts (`CellAudioPortParam`, `CellAudioPortConfig`) mirror
+the PS3 headers; they are unverified without the SDK and must be rechecked on
+the first real PPU build. The atomics come from Nim's `std/atomics`, which
+lowers to GCC `__atomic_*` builtins: the PSL1GHT toolchain must be GCC 4.7 or
+newer (it is in current ps3dev releases).
 
-The MP3 stream is decoded on the PPU today. The SPU phase moves the decoder
-into SPU local store with DMA rings; this file stays the consumer.
+## SPU decode (planned)
 
-## Gate
-
-RPCS3: all effects and the seasonal music play, volumes respond, no underruns
-in the boot log.
+The MP3 decode currently runs on the PPU in `ba_update`. The vendored dr_mp3
+decoder stays ready for the SPU phase described in docs/AUDIO_CONTRACT.md.

@@ -40,28 +40,44 @@ resized. The cue table is allocated once in `ba_init` at these limits.
   stream.
 - Getters return the last set value.
 
-## 3. Resources (PS3)
+## 3. Resources
 
 | Resource | Value |
 | --- | --- |
 | Voice pool | fixed, allocated at init |
 | Clips | predecoded PCM at init, one buffer per registered cue |
-| Music | one streamed decoder + ring buffer |
-| Device | miniaudio with the `cellAudio` backend (desktop: default host device) |
+| Music | one streamed dr_mp3 decoder + ring buffer |
+| Device | Nim backend: cellAudio (PS3), PulseAudio/ALSA/JACK/OSS (Linux), WASAPI/DirectSound/WinMM (Windows), null (tests) |
 
-No allocation per cue after init. The headless backend records calls only.
+No allocation per cue after init, and no allocation on the audio thread. The
+headless backend records calls only. The public C ABI (`bindings/audio.h`,
+`ba_*`) is exported from Nim with `{.exportc, cdecl.}`; the ABI itself is
+unchanged.
 
 ## 4. Backends
 
-- **PS3** (default): `src/ps3/`, miniaudio with `ma_ps3_cellaudio`; WAV is
-  read explicitly little-endian. Bindings in `src/audio_ps3.nim`.
-- **Desktop** (`-d:bonesAudioDesktop`): `src/desktop/`, a fork of the PS3
-  backend whose only difference is the device: miniaudio's default backend
-  (ALSA/PulseAudio on Linux, CoreAudio on macOS, WASAPI on Windows). Same
-  mixer, same limits, same little-endian WAV reader. Bindings in
-  `src/audio_desktop.nim`.
+All backends share one mixer written in Nim (`src/audio_mixer.nim`): cue
+table, variant round-robin, fixed voice pool, SPSC play queue, music ring and
+volumes. A device backend only opens the hardware and calls the mixer from its
+callback/thread.
+
+- **PS3** (default): `src/audio_ps3.nim`, direct cellAudio bindings
+  (`cellAudioInit`, `cellAudioPortOpen/Start`, notify event queue) and one PPU
+  thread filling the port blocks.
+- **Desktop** (`-d:bonesAudioDesktop`): `src/audio_desktop.nim` probes the
+  devices in a documented order and keeps the first that opens:
+  - Linux: PulseAudio, ALSA, JACK, OSS;
+  - Windows: WASAPI, DirectSound, WinMM.
+
+  Libraries are loaded dynamically (`dlopen` / `LoadLibrary`), so the build
+  needs no device development packages. `BA_AUDIO_DEVICE=<name>` restricts the
+  probe to one backend for tests.
 - **Null** (`-d:bonesAudioNull`): `src/audio_null.nim`, for host tests; no
   device and no file IO.
+
+Music is decoded by the vendored dr_mp3 core in `tools/spu_bench/common`; the
+streaming (seek/loop/refill), channel conversion and resampling to 48 kHz are
+Nim (`src/audio_mp3.nim`).
 
 A machine without a sound device is not an error: the desktop smoke test
 (`make -f src/desktop/Makefile test`) exits 77 and the harness reports SKIP.
@@ -83,7 +99,8 @@ the reference behaviour.
 
 ## 6. Diagnostics
 
-- `audioStats()` (headless) reports registered clips and plays; the PS3
-  backend may expose the same counters behind a debug build.
+- `audioStats()` reports registered clips and plays from the shared mixer;
+  the null backend also keeps the caller's file names for tests.
+- `audioDeviceName()` reports the backend that actually opened.
 - Missing files are non-fatal: the cue stays silent and the boot log records
   the failure once.

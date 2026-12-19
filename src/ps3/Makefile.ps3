@@ -1,43 +1,27 @@
-# Build the bones_audio PS3 backend for the PPU and print its exported ABI.
+# Check the bones_audio PS3 backend sources.
 #
-#   make -f src/ps3/Makefile.ps3          # compile audio.c
-#   make -f src/ps3/Makefile.ps3 symbols  # list the ba_* entry points
-#   PS3DEV=/path/to/ps3dev make -f src/ps3/Makefile.ps3
+#   make -f src/ps3/Makefile.ps3          # nim check of the PS3 device path
+#   make -f src/ps3/Makefile.ps3 symbols  # ba_* ABI, from the desktop library
 #
-# This does not link a game; it validates that the backend compiles cleanly
-# with the PPU toolchain and exposes exactly the contract ABI.
+# The backend is Nim now (src/audio_ps3.nim, direct cellAudio bindings), so a
+# PPU object build needs the game's PSL1GHT Nim cross configuration and the
+# PS3DEV toolchain; that configuration lives with the game build, not in this
+# repo. What can be checked here, on any host, is the Nim source itself.
 
 HERE := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 
-PS3DEV             ?= $(HERE)/../../../../sources/ps3dev
-MINIAUDIO_PS3_ROOT ?= $(HERE)/../../../ps3libs/miniaudio-ps3
-MINIAUDIO_DIR      ?= $(HERE)/../../../../sources/miniaudio
+NIM ?= nim
 
-CC  := $(PS3DEV)/ppu/bin/powerpc64-ps3-elf-gcc
-NM  := $(PS3DEV)/ppu/bin/powerpc64-ps3-elf-nm
-OBJ := $(HERE)/../../build/ps3
+all: check
 
-CFLAGS := -mcpu=cell -mhard-float -fmodulo-sched -ffunction-sections \
-          -fdata-sections -O2 -g -Wall -Wextra -Werror \
-          -I$(PS3DEV)/ppu/include -I$(HERE) -I$(HERE)/../../bindings \
-          -I$(MINIAUDIO_PS3_ROOT)/include -I$(MINIAUDIO_DIR) \
-          -DMA_USE_STDINT -DMA_NO_RUNTIME_LINKING \
-          -DMA_ENABLE_ONLY_SPECIFIC_BACKENDS -DMA_ENABLE_CUSTOM \
-          -DMA_ENABLE_NULL
-OBJS := $(OBJ)/audio.o
+check:
+	$(NIM) check --hints:off --warnings:off --path:$(HERE)/.. \
+	  $(HERE)/../bones_audio.nim
 
-all: $(OBJS)
-
-$(OBJ)/%.o: $(HERE)/%.c $(HERE)/audio.h $(HERE)/../../bindings/audio.h | $(OBJ)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(OBJ):
-	mkdir -p $(OBJ)
-
-symbols: $(OBJS)
-	$(NM) -g --defined-only $(OBJS) | awk '$$2 ~ /^[TDB]$$/ { print $$3 }' | sort
+symbols:
+	$(MAKE) -f $(HERE)/../desktop/Makefile symbols
 
 clean:
-	rm -rf $(OBJ)
+	rm -rf $(HERE)/../../build/ps3
 
-.PHONY: all symbols clean
+.PHONY: all check symbols clean

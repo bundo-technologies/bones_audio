@@ -1,66 +1,68 @@
-## Desktop backend bindings for the C implementation in `src/desktop/`.
-## Selected with `-d:bonesAudioDesktop`. Bindings carry a `c` prefix because
-## Nim ignores underscores and case, so `ba_init` and a `baInit` wrapper would
-## be the same identifier.
+## Desktop device probe. Each backend is tried in a documented order and the
+## first one that opens wins:
+##
+##   Linux:   PulseAudio -> ALSA -> JACK -> OSS
+##   Windows: WASAPI -> DirectSound -> WinMM
+##
+## Every Linux backend dlopens its library (OSS opens /dev/dsp), so the build
+## needs no device development packages and a missing server/library is just a
+## failed probe. With no device, ba_init returns 0 and the game stays silent.
 
-proc cBaInit(root: cstring): cint {.importc: "ba_init", cdecl.}
-proc cBaCue(index: cint, gain: cfloat, files: ptr cstring,
-            count: cint): cint {.importc: "ba_cue", cdecl.}
-proc cBaPlay(cue: cint) {.importc: "ba_play", cdecl.}
-proc cBaMusic(name: cstring) {.importc: "ba_music", cdecl.}
-proc cBaUpdate() {.importc: "ba_update", cdecl.}
-proc cBaSetMasterVolume(volume: cfloat) {.importc: "ba_set_master_volume", cdecl.}
-proc cBaSetSfxVolume(volume: cfloat) {.importc: "ba_set_sfx_volume", cdecl.}
-proc cBaSetMusicVolume(volume: cfloat) {.importc: "ba_set_music_volume", cdecl.}
-proc cBaGetMasterVolume(): cfloat {.importc: "ba_get_master_volume", cdecl.}
-proc cBaGetSfxVolume(): cfloat {.importc: "ba_get_sfx_volume", cdecl.}
-proc cBaGetMusicVolume(): cfloat {.importc: "ba_get_music_volume", cdecl.}
-proc cBaReady(): cint {.importc: "ba_ready", cdecl.}
-proc cBaShutdown() {.importc: "ba_shutdown", cdecl.}
+when defined(windows):
+  import devices/[wasapi, directsound, winmm]
+elif defined(linux):
+  import devices/[pulse, alsa, jack, oss]
+import std/os
 
-## Registration happens once at boot, so building the temporary cstring array
-## here is the only allocation this backend performs.
-var cueFiles: seq[seq[cstring]]
+var currentDevice = ""
 
-proc audioInit*(root: string): bool =
-  cueFiles = newSeq[seq[cstring]]()
-  cBaInit(root.cstring) != 0
+## Test hook: BA_AUDIO_DEVICE=pulseaudio|alsa|jack|oss (or wasapi|directsound|
+## winmm) restricts the probe to one backend. Unset means the documented order.
+proc wanted(name: string): bool =
+  let forced = getEnv("BA_AUDIO_DEVICE")
+  forced.len == 0 or forced == name
 
-proc audioCue*(index: int, gain: float32, files: openArray[string]): bool =
-  if index < 0 or files.len == 0:
-    return false
-  while cueFiles.len <= index:
-    cueFiles.add @[]
-  var names = newSeq[cstring](files.len)
-  for i in 0 ..< files.len:
-    names[i] = files[i].cstring
-  cueFiles[index] = names
-  cBaCue(cint(index), cfloat(gain), names[0].addr, cint(names.len)) != 0
+proc deviceOpen*(): bool =
+  when defined(windows):
+    if wanted("wasapi") and wasapiOpen():
+      currentDevice = "wasapi"
+      return true
+    if wanted("directsound") and directsoundOpen():
+      currentDevice = "directsound"
+      return true
+    if wanted("winmm") and winmmOpen():
+      currentDevice = "winmm"
+      return true
+  elif defined(linux):
+    if wanted("pulseaudio") and pulseOpen():
+      currentDevice = "pulseaudio"
+      return true
+    if wanted("alsa") and alsaOpen():
+      currentDevice = "alsa"
+      return true
+    if wanted("jack") and jackOpen():
+      currentDevice = "jack"
+      return true
+    if wanted("oss") and ossOpen():
+      currentDevice = "oss"
+      return true
+  stderr.writeLine("[ba-audio] no audio device available")
+  false
 
-proc audioPlay*(cue: int) =
-  cBaPlay(cint(cue))
+proc deviceClose*() =
+  when defined(windows):
+    case currentDevice
+    of "wasapi": wasapiClose()
+    of "directsound": directsoundClose()
+    of "winmm": winmmClose()
+    else: discard
+  elif defined(linux):
+    case currentDevice
+    of "pulseaudio": pulseClose()
+    of "alsa": alsaClose()
+    of "jack": jackClose()
+    of "oss": ossClose()
+    else: discard
+  currentDevice = ""
 
-proc audioMusic*(name: string) =
-  cBaMusic(name.cstring)
-
-proc audioUpdate*() =
-  cBaUpdate()
-
-proc audioSetMasterVolume*(volume: float) =
-  cBaSetMasterVolume(cfloat(volume))
-
-proc audioSetSfxVolume*(volume: float) =
-  cBaSetSfxVolume(cfloat(volume))
-
-proc audioSetMusicVolume*(volume: float) =
-  cBaSetMusicVolume(cfloat(volume))
-
-proc audioGetMasterVolume*(): float = float(cBaGetMasterVolume())
-proc audioGetSfxVolume*(): float = float(cBaGetSfxVolume())
-proc audioGetMusicVolume*(): float = float(cBaGetMusicVolume())
-
-proc audioReady*(): bool = cBaReady() != 0
-
-proc audioShutdown*() =
-  cBaShutdown()
-  cueFiles = @[]
+proc deviceName*(): string = currentDevice
