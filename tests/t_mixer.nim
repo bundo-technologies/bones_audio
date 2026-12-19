@@ -5,10 +5,6 @@
 import std/[math, os]
 import audio_mixer
 
-# The mixer pulls in audio_mp3, so the vendored decoder must be linked even
-# though this test never plays music.
-{.compile: "../tools/spu_bench/common/dr_mp3.c".}
-
 proc putU16(s: var string, v: uint16) =
   s.add char(v and 0xff)
   s.add char((v shr 8) and 0xff)
@@ -90,6 +86,35 @@ doAssert mixerCue(0, 1.0'f32, ["tone48.wav"])
 mixerPlay(0)
 mixerRender(cast[ptr UncheckedArray[float32]](addr mix[0]), 256)
 doAssert energy(mix) > 0.0
+
+# Drain the cue voices before checking a clip voice in isolation.
+for i in 0 ..< 4:
+  mixerRender(cast[ptr UncheckedArray[float32]](addr mix[0]), 256)
+
+# Clip voice pan: hard left silences the right channel and vice versa.
+let clip = mixerClipOpenFile(dir / "tone48.wav")
+doAssert clip > 0
+let voice = mixerVoicePlay(clip, 1.0'f32, -1.0'f32, false)
+doAssert voice > 0
+mixerRender(cast[ptr UncheckedArray[float32]](addr mix[0]), 256)
+var left = 0.0
+var right = 0.0
+for frame in 0 ..< 256:
+  left += abs(mix[frame * AudioChannels])
+  right += abs(mix[frame * AudioChannels + 1])
+doAssert left > 0.0 and right == 0.0
+
+mixerVoiceSetPan(voice, 1.0'f32)
+mixerVoiceSeek(voice, 0)
+mixerRender(cast[ptr UncheckedArray[float32]](addr mix[0]), 256)
+left = 0.0
+right = 0.0
+for frame in 0 ..< 256:
+  left += abs(mix[frame * AudioChannels])
+  right += abs(mix[frame * AudioChannels + 1])
+doAssert left == 0.0 and right > 0.0
+mixerVoiceStop(voice)
+mixerClipClose(clip)
 
 # Volumes clamp to [0, 1].
 mixerSetMasterVolume(2.0)

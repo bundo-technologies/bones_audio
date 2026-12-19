@@ -5,8 +5,6 @@
 import std/[os, osproc, math, strutils]
 import audio_mixer, audio_mp3
 
-{.compile: "../tools/spu_bench/common/dr_mp3.c".}
-
 proc putU16(s: var string, v: uint16) =
   s.add char(v and 0xff)
   s.add char((v shr 8) and 0xff)
@@ -80,6 +78,28 @@ doAssert lastEnergy > 0.0
 
 mixerMusic("")
 doAssert mixerCurrentMusic() == ""
+
+# MP3 clips decode fully (file and memory forms) and play through the voice
+# API while the music stream is idle.
+let clipFromFile = mixerClipOpenFile(mp3Path)
+doAssert clipFromFile > 0
+let voiceFromFile = mixerVoicePlay(clipFromFile, 1.0'f32, 0.0'f32, false)
+doAssert voiceFromFile > 0
+mixerRender(cast[ptr UncheckedArray[float32]](addr mix[0]), 2048)
+doAssert mixerVoicePosition(voiceFromFile) == 2048
+doAssert energy(mix) > 0.0
+mixerVoiceStop(voiceFromFile)
+mixerClipClose(clipFromFile)
+
+var mp3Bytes = readFile(mp3Path)
+let clipFromMemory = mixerClipOpenMemory(addr mp3Bytes[0], mp3Bytes.len)
+doAssert clipFromMemory > 0
+let voiceFromMemory = mixerVoicePlay(clipFromMemory, 1.0'f32, 0.0'f32, true)
+doAssert voiceFromMemory > 0
+mixerRender(cast[ptr UncheckedArray[float32]](addr mix[0]), 2048)
+mixerVoiceStop(voiceFromMemory)
+mixerClipClose(clipFromMemory)
+
 mixerShutdown()
 removeDir(dir)
 echo "bones_audio: music checks OK"

@@ -27,6 +27,8 @@ everywhere.
 | Variants per cue | 4 (`BA_MAX_VARIANTS`); extras are dropped with a log line |
 | Simultaneous voices | 24; the oldest voice is reused when full |
 | Pending play queue | 64 entries; overflow drops the play |
+| Clips | 64 (`BA_MAX_CLIPS`) |
+| Clip voices | 32 (`BA_MAX_CLIP_VOICES`); `ba_voice_play` returns 0 when full |
 
 Registration beyond a limit is rejected or capped and logged, never silently
 resized. The cue table is allocated once in `ba_init` at these limits.
@@ -104,3 +106,40 @@ the reference behaviour.
 - `audioDeviceName()` reports the backend that actually opened.
 - Missing files are non-fatal: the cue stays silent and the boot log records
   the failure once.
+
+## 7. Clips and voices
+
+The voice API is layered over the same mixer as the cue table; both run
+together.
+
+- **Clips** are opened from a file or from raw bytes (`ba_clip_open_file`,
+  `ba_clip_open_memory`) and are identified by an opaque `int > 0`. The format
+  is detected from the bytes: RIFF/WAVE (16-bit PCM, mono or stereo, resampled
+  to 48 kHz) or MP3. The whole clip is decoded at open time; the memory form
+  only needs the caller's buffer valid during the call. `ba_clip_close` frees
+  it and stops every voice using it. Ids carry a generation, so a stale id is
+  rejected instead of hitting a reused slot.
+- **Voices** start a clip with `ba_voice_play(clip, gain, pan, loop)` and get
+  their own opaque id. `gain` is linear and clamped to `[0, 1]`; `pan` is
+  `-1` (left) .. `1` (right), clamped, and applied as a linear balance.
+  `loop != 0` restarts the clip at its end.
+- While a voice runs: `ba_voice_set_gain/pan/loop`, `ba_voice_pause/resume`,
+  `ba_voice_stop`, `ba_voice_seek(frame)` (applied at the next render
+  quantum), `ba_voice_is_playing` (active and not paused) and
+  `ba_voice_position` (frames). `ba_voice_count_active` and
+  `ba_voice_active_id(slot)` let the editor enumerate voices; previewing with
+  the game stopped is engine logic.
+- **Volumes**: clip voices use `gain * sfx * master`; the music stream keeps
+  `music * master`. All getters/setters are unchanged.
+- **Limits**: 64 clips and 32 clip voices, fixed at init. When the voice pool
+  is full `ba_voice_play` returns 0 (it never steals a voice).
+- **Threading**: the audio thread never allocates. Clip samples are only freed
+  by the game thread after the current render finishes (a close during a
+  render is deferred to the next `ba_update`/API call).
+- **Null backend**: same API and same decoding, so tests can drive clips and
+  voices without a device; the cue path stays file-free as before.
+
+Multiple long music streams (`AudioClipStream` per source) are not part of
+this API. The single `ba_music` stream remains: supporting N streaming
+decoders needs a decoder pool and one ring per stream, while clips above are
+fully decoded and meant for short/medium assets. That is the documented gap.

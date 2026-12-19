@@ -50,11 +50,16 @@ make -f src/desktop/Makefile testskip  # CI skip-path check (no device needed)
 make -f src/ps3/Makefile.ps3   # nim check of the PS3 device source
 ```
 
-The desktop backend is built as a Nim static library plus the vendored MP3
-decoder. The only C left in the project is `dr_mp3` in
-`tools/spu_bench/common` (public domain, extracted from miniaudio 0.11.25 and
-kept for the planned SPU decode); everything else, including the WAV reader,
-the music streaming, the mixer and every device, is Nim.
+The desktop backend is built as a self-contained Nim static library: the
+vendored `dr_mp3` decoder is compiled from `audio_mp3.nim` itself. That is the
+only C left in the project (public domain, extracted from miniaudio 0.11.25
+and kept for the planned SPU decode); everything else, including the WAV
+reader, the music streaming, the mixer and every device, is Nim.
+
+Besides the cue API, `bones_audio` exposes a clip/voice API (`ba_clip_*`,
+`ba_voice_*`) for engine consumers: clips open from a file or raw bytes
+(WAV/MP3), voices support gain, pan, loop, pause/resume, seek and position.
+The C header is append-only; see docs/AUDIO_CONTRACT.md §7.
 
 The PS3 backend is compiled by the game build with the PSL1GHT toolchain and
 its Nim cross configuration. The desktop device probe dlopens its libraries

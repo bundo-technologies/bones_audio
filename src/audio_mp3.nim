@@ -1,4 +1,4 @@
-## Music decoder wrapper.
+## MP3 decoder wrapper.
 ##
 ## The only C code left in bones_audio is the vendored dr_mp3 decoder in
 ## tools/spu_bench/common (public domain, kept untouched for the planned SPU
@@ -10,14 +10,18 @@
 import std/strutils
 import audio_types
 
-## The vendored dr_mp3 decoder is the only C left in the project. The build
-## files compile tools/spu_bench/common/dr_mp3.c next to this module; here we
-## only need its header on the include path.
+## Self-contained build: the decoder is compiled into this module, so a Nim
+## static library already contains it and consumers never compile dr_mp3.c.
+## Paths are normalized to '/' because this must also resolve when the target
+## OS (e.g. --os:windows for a cross check) differs from the host.
 const
   sourcePath = currentSourcePath()
   sourceSep = max(sourcePath.rfind('/'), sourcePath.rfind('\\'))
-  drMp3Dir = sourcePath[0 ..< sourceSep] & "/../tools/spu_bench/common"
+  drMp3Dir = (sourcePath[0 ..< sourceSep] &
+              "/../tools/spu_bench/common").replace('\\', '/')
+  drMp3Source = drMp3Dir & "/dr_mp3.c"
 {.passC: "-I" & drMp3Dir.}
+{.compile: drMp3Source.}
 
 const
   DrMp3Header = "dr_mp3.h"
@@ -29,11 +33,16 @@ type
 proc drmp3InitFile(decoder: ptr DrMp3, path: cstring,
                    callbacks: pointer): cint
   {.importc: "drmp3_init_file", header: DrMp3Header, cdecl.}
+proc drmp3InitMemory(decoder: ptr DrMp3, data: pointer, dataSize: csize_t,
+                     callbacks: pointer): cint
+  {.importc: "drmp3_init_memory", header: DrMp3Header, cdecl.}
 proc drmp3ReadPcmFramesF32(decoder: ptr DrMp3, frames: uint64,
                           pcmOut: ptr float32): uint64
   {.importc: "drmp3_read_pcm_frames_f32", header: DrMp3Header, cdecl.}
 proc drmp3SeekToPcmFrame(decoder: ptr DrMp3, frameIndex: uint64): cint
   {.importc: "drmp3_seek_to_pcm_frame", header: DrMp3Header, cdecl.}
+proc drmp3GetPcmFrameCount(decoder: ptr DrMp3): uint64
+  {.importc: "drmp3_get_pcm_frame_count", header: DrMp3Header, cdecl.}
 proc drmp3Uninit(decoder: ptr DrMp3)
   {.importc: "drmp3_uninit", header: DrMp3Header, cdecl.}
 
@@ -53,43 +62,41 @@ var
 
   nativeBuf: array[MusicChunkFrames * AudioChannels, float32]
 
+  ## Scratch for one-shot clip decoding (game thread only).
+  clipNative: array[MusicChunkFrames * AudioChannels, float32]
+  clipPcm: array[(MusicChunkFrames + 2) * AudioChannels, float32]
+
 proc decoderPtr(): ptr DrMp3 =
   cast[ptr DrMp3](addr decoderStore[0])
 
 ## Minimal MP3 frame-header scan: skips ID3v2 and reads the first valid frame.
 ## This is only used to learn the source rate/channel count; dr_mp3 does the
 ## actual decoding and stream bookkeeping.
-proc mp3Info(path: string, rate: var int, channels: var int): bool =
-  var head = newString(64 * 1024)
-  var file: File
-  if not open(file, path, fmRead):
+proc mp3InfoBytes(data: ptr UncheckedArray[uint8], size: int,
+                  rate, channels: var int): bool =
+  if data.isNil or size < 4:
     return false
-  let got = readBuffer(file, addr head[0], head.len)
-  close(file)
-  if got < 4:
-    return false
-
-  proc at(i: int): uint8 = uint8(ord(head[i]))
 
   var offset = 0
-  if got >= 10 and head[0] == 'I' and head[1] == 'D' and head[2] == '3':
-    let size = (int(at(6) and 0x7f) shl 21) or
-               (int(at(7) and 0x7f) shl 14) or
-               (int(at(8) and 0x7f) shl 7) or
-               int(at(9) and 0x7f)
-    offset = 10 + size
-    if (at(5) and 0x10) != 0:      # ID3v2 footer
+  if size >= 10 and data[0] == uint8('I') and data[1] == uint8('D') and
+     data[2] == uint8('3'):
+    let tagSize = (int(data[6] and 0x7f) shl 21) or
+                  (int(data[7] and 0x7f) shl 14) or
+                  (int(data[8] and 0x7f) shl 7) or
+                  int(data[9] and 0x7f)
+    offset = 10 + tagSize
+    if (data[5] and 0x10) != 0:      # ID3v2 footer
       offset += 10
 
   var i = offset
-  while i + 4 <= got:
-    let b1 = at(i + 1)
-    if at(i) != 0xff or (b1 and 0xe0) != 0xe0:
+  while i + 4 <= size:
+    let b1 = data[i + 1]
+    if data[i] != 0xff or (b1 and 0xe0) != 0xe0:
       inc i
       continue
     let version = (b1 shr 3) and 3     # 3 = MPEG1, 2 = MPEG2, 0 = MPEG2.5
     let layer = (b1 shr 1) and 3       # 1 = Layer III
-    let b2 = at(i + 2)
+    let b2 = data[i + 2]
     let bitrateIndex = b2 shr 4
     let rateIndex = (b2 shr 2) and 3
     if version == 1 or layer != 1 or bitrateIndex == 0 or
@@ -102,9 +109,21 @@ proc mp3Info(path: string, rate: var int, channels: var int): bool =
     rate = if version == 3: mpeg1[rateIndex]
            elif version == 2: mpeg2[rateIndex]
            else: mpeg2[rateIndex] div 2
-    channels = if ((at(i + 3) shr 6) and 3) == 3: 1 else: 2
+    channels = if ((data[i + 3] shr 6) and 3) == 3: 1 else: 2
     return true
   false
+
+proc mp3InfoFile(path: string, rate, channels: var int): bool =
+  var head = newString(64 * 1024)
+  var file: File
+  if not open(file, path, fmRead):
+    return false
+  let got = readBuffer(file, addr head[0], head.len)
+  close(file)
+  if got < 4:
+    return false
+  mp3InfoBytes(cast[ptr UncheckedArray[uint8]](addr head[0]), got, rate,
+               channels)
 
 proc mp3Close*() =
   if decoderReady:
@@ -119,7 +138,7 @@ proc mp3Open*(path: string): bool =
   if drmp3InitFile(decoderPtr(), path.cstring, nil) == 0:
     return false
   decoder = decoderPtr()
-  if not mp3Info(path, sourceRate, sourceChannels):
+  if not mp3InfoFile(path, sourceRate, sourceChannels):
     sourceRate = AudioRate
     sourceChannels = 2
   resampleRatio = float64(sourceRate) / float64(AudioRate)
@@ -133,6 +152,113 @@ proc mp3Ready*(): bool = decoderReady
 ## Diagnostics for tests: the rate/channel count parsed from the stream header.
 proc mp3SourceRate*(): int = sourceRate
 proc mp3SourceChannels*(): int = sourceChannels
+
+## Decodes a whole MP3 in memory into a mixer-format clip. Used by the clip
+## API; the input buffer only has to stay valid for the duration of the call.
+proc mp3DecodeMemory*(data: pointer, size: int, clip: var AudioClip): bool =
+  clip.samples = nil
+  clip.frames = 0
+  if data.isNil or size <= 0:
+    return false
+
+  var rate = AudioRate
+  var channels = AudioChannels
+  discard mp3InfoBytes(cast[ptr UncheckedArray[uint8]](data), size, rate,
+                       channels)
+  if rate <= 0:
+    rate = AudioRate
+
+  let store = alloc0(DrMp3StoreBytes)
+  if store.isNil:
+    return false
+  let dec = cast[ptr DrMp3](store)
+  if drmp3InitMemory(dec, data, csize_t(size), nil) == 0:
+    dealloc(store)
+    return false
+
+  let sourceFrames = drmp3GetPcmFrameCount(dec)
+  if sourceFrames == 0:
+    drmp3Uninit(dec)
+    dealloc(store)
+    return false
+
+  let ratio = float64(rate) / float64(AudioRate)
+  var outFrames = (sourceFrames * uint64(AudioRate) + uint64(rate) - 1) div
+                  uint64(rate)
+  if outFrames > uint64(high(uint32)):
+    outFrames = uint64(high(uint32))
+  let output = cast[ptr UncheckedArray[float32]](
+    alloc0(int(outFrames) * AudioChannels * sizeof(float32)))
+  if output.isNil:
+    drmp3Uninit(dec)
+    dealloc(store)
+    return false
+
+  var remaining = sourceFrames
+  var pos = 0.0
+  var carryValid = false
+  var carryL, carryR: float32
+  var written = 0'u64
+
+  while remaining > 0 and written < outFrames:
+    let want = min(uint64(MusicChunkFrames), remaining)
+    let got = int(drmp3ReadPcmFramesF32(dec, want, addr clipNative[0]))
+    if got <= 0:
+      break
+    remaining -= uint64(got)
+
+    var total: int
+    if carryValid:
+      clipPcm[0] = carryL
+      clipPcm[1] = carryR
+      for frame in 0 ..< got:
+        let dst = (frame + 1) * AudioChannels
+        if channels <= 1:
+          let sample = clipNative[frame]
+          clipPcm[dst] = sample
+          clipPcm[dst + 1] = sample
+        else:
+          clipPcm[dst] = clipNative[frame * 2]
+          clipPcm[dst + 1] = clipNative[frame * 2 + 1]
+      total = got + 1
+    else:
+      for frame in 0 ..< got:
+        let dst = frame * AudioChannels
+        if channels <= 1:
+          let sample = clipNative[frame]
+          clipPcm[dst] = sample
+          clipPcm[dst + 1] = sample
+        else:
+          clipPcm[dst] = clipNative[frame * 2]
+          clipPcm[dst + 1] = clipNative[frame * 2 + 1]
+      total = got
+
+    while pos + 1.0 < float64(total) and written < outFrames:
+      let index = int(pos)
+      let fraction = float32(pos - float64(index))
+      let l0 = clipPcm[index * AudioChannels]
+      let r0 = clipPcm[index * AudioChannels + 1]
+      let l1 = clipPcm[(index + 1) * AudioChannels]
+      let r1 = clipPcm[(index + 1) * AudioChannels + 1]
+      output[int(written) * AudioChannels] = l0 + (l1 - l0) * fraction
+      output[int(written) * AudioChannels + 1] = r0 + (r1 - r0) * fraction
+      inc written
+      pos += ratio
+
+    carryL = clipPcm[(total - 1) * AudioChannels]
+    carryR = clipPcm[(total - 1) * AudioChannels + 1]
+    carryValid = true
+    pos -= float64(total - 1)
+
+  drmp3Uninit(dec)
+  dealloc(store)
+
+  if written == 0:
+    dealloc(output)
+    return false
+  clip.samples = output
+  clip.frames = uint32(written)
+  true
 
 proc compact() =
   let drop = int(pcmPos)

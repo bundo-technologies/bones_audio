@@ -145,15 +145,55 @@ int main(void)
     }
 
     ba_play(0);
+
+    /* The voice API over the same device: open the tone as a clip, play it,
+     * then control and close it. */
+    int clip = ba_clip_open_file(tone);
+    if (clip == 0) {
+        fprintf(stderr, "desktop smoke: clip open failed\n");
+        ba_shutdown();
+        remove(tone);
+        rmdir(dir);
+        return 1;
+    }
+    int voice = ba_voice_play(clip, 0.5f, 0.0f, 0);
+    if (voice == 0 || !ba_voice_is_playing(voice) ||
+        ba_voice_count_active() == 0) {
+        fprintf(stderr, "desktop smoke: voice play failed\n");
+        ba_clip_close(clip);
+        ba_shutdown();
+        remove(tone);
+        rmdir(dir);
+        return 1;
+    }
+
     for (i = 0; i < 30; ++i) {      /* ~300 ms of pumping */
         ba_update();
         usleep(10000);
     }
 
+    if (ba_voice_position(voice) == 0) {
+        fprintf(stderr, "desktop smoke: voice did not advance\n");
+        ba_voice_stop(voice);
+        ba_clip_close(clip);
+        ba_shutdown();
+        remove(tone);
+        rmdir(dir);
+        return 1;
+    }
+    ba_voice_pause(voice);
+    ba_voice_resume(voice);
+    ba_voice_seek(voice, 0);
+    ba_voice_set_gain(voice, 0.25f);
+    ba_voice_set_pan(voice, -0.5f);
+    ba_voice_set_loop(voice, 1);
+    ba_voice_stop(voice);
+    ba_clip_close(clip);
+
     ba_music("");                   /* stop is a no-op without a track */
     ba_shutdown();
     remove(tone);
     rmdir(dir);
-    printf("desktop smoke: device opened, cue played, shutdown clean\n");
+    printf("desktop smoke: device opened, cue and voice played, shutdown clean\n");
     return 0;
 }

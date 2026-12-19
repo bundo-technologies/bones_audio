@@ -18,7 +18,8 @@ NM            ?= nm
 SRC           := $(HERE)/..
 OBJ           := $(HERE)/../../build/desktop
 NIM_SOURCES   := $(wildcard $(SRC)/*.nim) $(wildcard $(SRC)/devices/*.nim)
-DRMP3         := $(SRC)/../tools/spu_bench/common/dr_mp3.c
+DRMP3_DIR     := $(SRC)/../tools/spu_bench/common
+DRMP3         := $(DRMP3_DIR)/dr_mp3.c $(DRMP3_DIR)/dr_mp3.h
 LIB           := $(OBJ)/libbonesaudio.a
 SMOKE         := $(OBJ)/desktop_smoke
 SMOKE_SKIP    := $(OBJ)/desktop_smoke_skip
@@ -28,19 +29,16 @@ NIMFLAGS := -d:release -d:bonesAudioDesktop --path:$(SRC) \
 
 all: $(LIB)
 
-$(LIB): $(NIM_SOURCES) | $(OBJ)
+$(LIB): $(NIM_SOURCES) $(DRMP3) | $(OBJ)
 	$(NIM) c --app:staticLib --noMain $(NIMFLAGS) -o:$@ $(SRC)/bones_audio.nim
 
-$(OBJ)/dr_mp3.o: $(DRMP3) | $(OBJ)
-	$(CC) -O2 -w -c $< -o $@
-
-$(SMOKE): $(HERE)/../../tests/desktop_smoke.c $(LIB) $(OBJ)/dr_mp3.o | $(OBJ)
+$(SMOKE): $(HERE)/../../tests/desktop_smoke.c $(LIB) | $(OBJ)
 	$(CC) -O2 -g -Wall -Wextra -Werror -I$(HERE)/../../bindings \
-	  -o $@ $< $(LIB) $(OBJ)/dr_mp3.o -ldl -lpthread -lm
+	  -o $@ $< $(LIB) -ldl -lpthread -lm
 
-$(SMOKE_SKIP): $(HERE)/../../tests/desktop_smoke.c $(LIB) $(OBJ)/dr_mp3.o | $(OBJ)
+$(SMOKE_SKIP): $(HERE)/../../tests/desktop_smoke.c $(LIB) | $(OBJ)
 	$(CC) -O2 -g -Wall -Wextra -Werror -DBA_SMOKE_FORCE_SKIP \
-	  -I$(HERE)/../../bindings -o $@ $< $(LIB) $(OBJ)/dr_mp3.o \
+	  -I$(HERE)/../../bindings -o $@ $< $(LIB) \
 	  -ldl -lpthread -lm
 
 $(OBJ):

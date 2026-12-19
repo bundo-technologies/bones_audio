@@ -15,6 +15,10 @@ const
   MaxVoices* = 24
   QueueSize* = 64
 
+  ## Clip/voice API (see docs/AUDIO_CONTRACT.md §7).
+  MaxClips* = 64
+  MaxClipVoices* = 32
+
   ## Music ring buffer, in stereo frames.
   MusicRingFrames* = 131072
   MusicChunkFrames* = 4096
@@ -29,6 +33,9 @@ const
   RenderChunkFrames* = 2048
 
 type
+  AudioClipId* = int32   ## opaque clip handle; 0 is invalid
+  AudioVoiceId* = int32  ## opaque voice handle; 0 is invalid
+
   AudioStats* = object
     ## Diagnostics: registered cues (highest index + 1), successful plays and
     ## the last error (0 = ok).
